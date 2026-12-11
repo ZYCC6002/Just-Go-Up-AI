@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections import Counter
+from collections.abc import Sequence
 from pathlib import Path
 
 import matplotlib.pyplot as plt
@@ -8,7 +9,7 @@ import numpy as np
 from matplotlib.patches import Circle
 from PIL import Image
 
-from database_interfaces.board_lib_interface import BoardLibInterface
+from database_interfaces.board_lib_interface import BoardLibInterface, HoldPlacement
 
 # Lazy import so this module can be imported without the full training stack.
 try:
@@ -181,6 +182,90 @@ def _build_metrics_text(
     return "\n".join(lines)
 
 
+def hold_metadata_text(hold: HoldPlacement) -> str:
+    """Format the stored hold metadata for display."""
+    metadata = hold.metadata
+    hold_type = (metadata.type if metadata else None) or "Unknown"
+    depth = metadata.depth if metadata else None
+    return f"Type: {hold_type}\nDepth: {depth if depth is not None else 'Unknown'}"
+
+
+def draw_route_board(
+    ax,
+    image_paths: list[Path],
+    board_edges: tuple[int, int, int, int],
+    holds: Sequence[HoldPlacement],
+) -> list[tuple[Circle, HoldPlacement]]:
+    """Draw the board image and its role-colored hold markers on an existing axis."""
+    board_left, board_right, board_bottom, board_top = board_edges
+    img = _composite_images(image_paths)
+    img_h, img_w = img.shape[0], img.shape[1]
+
+    def to_px(x: int, y: int) -> tuple[float, float]:
+        x_norm = (x - board_left) / max(board_right - board_left, 1)
+        y_norm = (y - board_bottom) / max(board_top - board_bottom, 1)
+        x_px = x_norm * (img_w - 1)
+        # Invert y to match image coords (top-left origin).
+        y_px = (1.0 - y_norm) * (img_h - 1)
+        return x_px, y_px
+
+    ax.imshow(img)
+    ax.axis("off")
+
+    markers = []
+    for hold in holds:
+        if hold.x is None or hold.y is None:
+            continue
+        x_px, y_px = to_px(int(hold.x), int(hold.y))
+        color = ROLE_COLORS.get((hold.role_name or "").lower(), "#FFFF00")
+        circle = Circle((x_px, y_px), radius=25, fill=False, linewidth=2.2, edgecolor=color)
+        ax.add_patch(circle)
+        markers.append((circle, hold))
+    return markers
+
+
+def _enable_hold_hover(ax, markers: list[tuple[Circle, HoldPlacement]]) -> None:
+    tooltip = ax.annotate(
+        "",
+        xy=(0, 0),
+        xytext=(10, 10),
+        textcoords="offset points",
+        bbox={"boxstyle": "round,pad=0.4", "facecolor": "#202423", "edgecolor": "#66736d"},
+        color="white",
+        zorder=10,
+    )
+    tooltip.set_visible(False)
+
+    def on_motion(event):
+        hit = None
+        if event.inaxes is ax:
+            best_distance = float("inf")
+            for marker, hold in markers:
+                x, y = marker.center
+                distance = (event.xdata - x) ** 2 + (event.ydata - y) ** 2
+                if distance <= marker.radius ** 2 and distance < best_distance:
+                    hit = (marker, hold)
+                    best_distance = distance
+
+        if hit is None:
+            if tooltip.get_visible():
+                tooltip.set_visible(False)
+                ax.figure.canvas.draw_idle()
+            return
+        marker, hold = hit
+        if tooltip.get_visible() and tooltip.xy == marker.center:
+            return
+        tooltip.xy = marker.center
+        tooltip.set_text(hold_metadata_text(hold))
+        align_right = event.x > ax.bbox.x1 - 120
+        tooltip.set_horizontalalignment("right" if align_right else "left")
+        tooltip.set_position((-10 if align_right else 10, 10))
+        tooltip.set_visible(True)
+        ax.figure.canvas.draw_idle()
+
+    ax.figure.canvas.mpl_connect("motion_notify_event", on_motion)
+
+
 def visualize_route(climb_name: str, *, sample=None) -> None:
     """Display a climb on the correct board image with holds circled by role color.
 
@@ -205,20 +290,7 @@ def visualize_route(climb_name: str, *, sample=None) -> None:
             climb,
             images_root,
         )
-        board_left, board_right, board_bottom, board_top = board_edges
-
         stats = db.get_climb_stats(climb.uuid)
-
-    img = _composite_images(image_paths)
-    img_h, img_w = img.shape[0], img.shape[1]
-
-    def to_px(x: int, y: int) -> tuple[float, float]:
-        x_norm = (x - board_left) / max(board_right - board_left, 1)
-        y_norm = (y - board_bottom) / max(board_top - board_bottom, 1)
-        x_px = x_norm * (img_w - 1)
-        # Invert y to match image coords (top-left origin).
-        y_px = (1.0 - y_norm) * (img_h - 1)
-        return x_px, y_px
 
     fig, (ax_img, ax_info) = plt.subplots(
         1, 2,
@@ -226,17 +298,9 @@ def visualize_route(climb_name: str, *, sample=None) -> None:
         gridspec_kw={"width_ratios": [3, 1]},
     )
 
-    ax_img.imshow(img)
+    markers = draw_route_board(ax_img, image_paths, board_edges, holds)
+    _enable_hold_hover(ax_img, markers)
     ax_img.set_title(climb.name)
-    ax_img.axis("off")
-
-    for hold in holds:
-        if hold.x is None or hold.y is None:
-            continue
-        x_px, y_px = to_px(int(hold.x), int(hold.y))
-        color = ROLE_COLORS.get((hold.role_name or "").lower(), "#FFFF00")
-        circle = Circle((x_px, y_px), radius=25, fill=False, linewidth=2.2, edgecolor=color)
-        ax_img.add_patch(circle)
 
     metrics_text = _build_metrics_text(
         climb=climb,

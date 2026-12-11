@@ -65,6 +65,7 @@ class TrainingConfig:
     reset_best_val: bool = False
     early_stop_delta: float | None = None
     early_stop_patience: int = 1
+    early_stop_on_plateau: bool = False
     free_bits: float = 0.0
     pairwise_weight: float = 0.0
     move_vector_weight: float = 0.0

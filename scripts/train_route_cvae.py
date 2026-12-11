@@ -881,6 +881,8 @@ def main() -> None:
         raise ValueError("early_stop_delta must be >= 0")
     if args.early_stop_patience < 1:
         raise ValueError("early_stop_patience must be >= 1")
+    if args.early_stop_on_plateau and args.early_stop_delta is None:
+        raise ValueError("early_stop_on_plateau requires early_stop_delta")
 
     run_started = perf_counter()
     torch.manual_seed(args.seed)
@@ -1033,6 +1035,8 @@ def main() -> None:
     train_kl_history: list[float] = []
     val_kl_history: list[float] = []
     early_stop_stable_epochs = 0
+    plateau_reference = best_val
+    plateau_reference_epoch = start_epoch - 1
 
     optimizer_name = "fused AdamW" if optimizer.param_groups[0].get("fused") else "AdamW"
     _log(
@@ -1045,6 +1049,11 @@ def main() -> None:
         f"weights {args.numeric_weight:g} numeric, {args.hole_loss_weight:g} hole ID, "
         f"{args.pairwise_weight:g} pairwise, {args.move_vector_weight:g} move vector"
     )
+    if args.early_stop_on_plateau:
+        _log(
+            f"Early stop  Validation loss must improve by {args.early_stop_delta:g} "
+            f"within {args.early_stop_patience} epochs after KL warmup"
+        )
     for epoch in range(start_epoch, args.epochs + 1):
         epoch_started = perf_counter()
         if freeze_sa_epochs > 0 and epoch == freeze_sa_epochs + 1:
@@ -1131,6 +1140,7 @@ def main() -> None:
         if is_post_warmup and not warmup_completed:
             warmup_completed = True
             best_val = math.inf
+            plateau_reference = math.inf
             _log("  Checkpoint  KL warmup complete. Tracking best validation loss.")
 
         if is_post_warmup and val_m.total_loss < best_val:
@@ -1160,7 +1170,20 @@ def main() -> None:
                 output_path=Path(args.loss_plot_path),
             )
 
-        if args.early_stop_delta is not None and len(val_total_history) >= 2:
+        if args.early_stop_on_plateau and args.early_stop_delta is not None and is_post_warmup:
+            if math.isinf(plateau_reference) or (
+                best_val < plateau_reference and plateau_reference - best_val >= args.early_stop_delta
+            ):
+                plateau_reference = best_val
+                plateau_reference_epoch = epoch
+            elif epoch - plateau_reference_epoch >= args.early_stop_patience:
+                _log(
+                    f"  Early stop  Best validation loss improved by "
+                    f"{plateau_reference - best_val:.4f} over {args.early_stop_patience} epochs "
+                    f"(required {args.early_stop_delta:g})."
+                )
+                break
+        elif not args.early_stop_on_plateau and args.early_stop_delta is not None and len(val_total_history) >= 2:
             val_delta = abs(val_total_history[-1] - val_total_history[-2])
             if val_delta < args.early_stop_delta:
                 early_stop_stable_epochs += 1
