@@ -3,7 +3,6 @@ from __future__ import annotations
 import argparse
 import math
 import random
-import sys
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -11,15 +10,14 @@ from typing import Any
 import matplotlib.pyplot as plt
 import torch
 import torch.nn.functional as F
+from _workflow_config import PROJECT_ROOT
 from torch import nn
 from torch.optim import AdamW
 
-PROJECT_ROOT = Path(__file__).resolve().parents[2]
-SRC_ROOT = PROJECT_ROOT / "src"
-if str(SRC_ROOT) not in sys.path:
-    sys.path.insert(0, str(SRC_ROOT))
-
-from data_preprocessing.route_preprocessing import build_training_samples_from_db, split_route_samples
+from data_preprocessing.route_preprocessing import (
+    build_training_samples_from_db,
+    split_route_samples,
+)
 from model_training.model_utils import (
     filter_samples_by_decoder_max_len,
     iter_minibatches,
@@ -31,11 +29,22 @@ from model_training.route_vae_bottleneck import (
     RouteVAEBottleneckConfig,
     kl_divergence_loss,
 )
-from model_training.route_vae_decoder import RouteTransformerDecoder, RouteVAEDecoderConfig
+from model_training.route_vae_decoder import (
+    RouteTransformerDecoder,
+    RouteVAEDecoderConfig,
+)
 from model_training.route_vae_encoder import RouteTransformerEncoder
-from model_training.route_vae_mlp_encoder import RouteMlpEncoderConfig, RouteMlpEncoder
-from model_training.route_vae_parallel_decoder import RouteParallelDecoder, RouteVAEParallelDecoderConfig
-from model_training.training_utils import DecoderEOSIds, masked_mse, prepare_cvae_training_batch
+from model_training.route_vae_mlp_encoder import RouteMlpEncoder, RouteMlpEncoderConfig
+from model_training.route_vae_parallel_decoder import (
+    RouteParallelDecoder,
+    RouteVAEParallelDecoderConfig,
+)
+from model_training.training_config import TrainingConfig, load_training_config
+from model_training.training_utils import (
+    DecoderEOSIds,
+    masked_mse,
+    prepare_cvae_training_batch,
+)
 
 
 @dataclass
@@ -411,7 +420,7 @@ def _build_model(
     return model, eos_ids
 
 
-def _load_or_build_samples_and_vocabs(args: argparse.Namespace) -> tuple[list[Any], Any]:
+def _load_or_build_samples_and_vocabs(args: TrainingConfig) -> tuple[list[Any], Any]:
     cache_path = Path(args.cache_path)
     cache_path.parent.mkdir(parents=True, exist_ok=True)
 
@@ -837,208 +846,33 @@ def _run_epoch(
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Train route conditional VAE.")
-    parser.add_argument("--db-path", type=str, default=str(PROJECT_ROOT / "data/raw/kilter_database.sqlite"))
-    parser.add_argument("--metadata-source", type=str, default="kilter_board_csv")
-    parser.add_argument("--metadata-product-id", type=int, default=1)
-    parser.add_argument("--require-full-metadata", action="store_true")
-    parser.add_argument("--max-routes", type=int, default=1000000)
-    parser.add_argument("--min-holds", type=int, default=1)
-    parser.add_argument("--min-quality-average", type=float, default=2.5,
-                        help="Minimum quality_average (0–4 scale) to include a route. Default 2.5.")
-    parser.add_argument("--min-ascensionist-count", type=int, default=15,
-                        help="Minimum number of ascents to include a route. Default 15.")
-    parser.add_argument("--cache-path", type=str, default=str(PROJECT_ROOT / "data/preprocessed_routes_cache.pt"))
-    parser.add_argument("--rebuild-cache", action="store_true")
-    parser.add_argument("--epochs", type=int, default=10)
-    parser.add_argument("--batch-size", type=int, default=16)
-    parser.add_argument("--val-batch-size", type=int, default=256,
-                        help="Batch size for validation and test. Larger than --batch-size is fine "
-                             "because autoregressive decoding has no backprop memory pressure.")
-    parser.add_argument("--lr", type=float, default=2e-4)
-    parser.add_argument("--weight-decay", type=float, default=1e-4)
-    parser.add_argument("--latent-dim", type=int, default=32)
-    parser.add_argument("--numeric-weight", type=float, default=0.25)
-    parser.add_argument("--kl-beta", type=float, default=0.1)
-    parser.add_argument(
-        "--use-absolute-pos", action=argparse.BooleanOptionalAction, default=True,
-        help="Include absolute x/y sinusoidal embeddings in hold tokens. "
-             "Set --no-use-absolute-pos to ablate (keep only deltas + knn for spatial info).",
-    )
-    parser.add_argument(
-        "--use-type-feature", action=argparse.BooleanOptionalAction, default=True,
-        help="Include hold-type categorical embedding and type fractions in shape_desc. "
-             "Set --no-use-type-feature to ablate (forces z to encode geometry, not hold type).",
-    )
-    parser.add_argument(
-        "--mlp-encoder", action=argparse.BooleanOptionalAction, default=False,
-        help="Replace the transformer encoder with a shallow MLP that maps shape_desc directly "
-             "to route_embedding.  Baseline to measure reconstruction loss achievable from "
-             "hand-crafted route statistics alone.  Reuses --encoder-d-model and "
-             "--encoder-num-layers for MLP width/depth; all other encoder args are ignored.",
-    )
-    parser.add_argument(
-        "--encoder-use-cls-token", action=argparse.BooleanOptionalAction, default=False,
-        help="Prepend a CLS token (shape_desc → MLP → d_model) at position 0 of the encoder "
-             "sequence.  All hold tokens attend to this global route summary at every layer. "
-             "CLS is excluded from pooling.  shape_desc_dim is auto-detected from the cache.",
-    )
-    # Encoder architecture (saved in checkpoint — must be restored exactly for resume/inference)
-    parser.add_argument("--encoder-d-model", type=int, default=256,
-                        help="Encoder transformer model dimension. Must be divisible by --encoder-nhead.")
-    parser.add_argument("--encoder-nhead", type=int, default=8,
-                        help="Number of encoder attention heads. encoder-d-model / encoder-nhead = dims per head.")
-    parser.add_argument("--encoder-num-layers", type=int, default=6,
-                        help="Number of encoder transformer layers.")
-    parser.add_argument("--encoder-dim-feedforward", type=int, default=1024,
-                        help="Encoder FFN hidden dim. Recommended: 4 × encoder-d-model.")
-    # Decoder architecture
-    parser.add_argument("--decoder-d-model", type=int, default=128,
-                        help="Decoder transformer model dimension (kept smaller than encoder).")
-    parser.add_argument("--decoder-num-layers", type=int, default=4,
-                        help="Number of decoder transformer layers.")
-    parser.add_argument("--decoder-dim-feedforward", type=int, default=512,
-                        help="Decoder FFN hidden dim. Recommended: 4 × decoder-d-model.")
-    parser.add_argument(
-        "--parallel-decoder", action=argparse.BooleanOptionalAction, default=False,
-        help="Use a non-autoregressive parallel MLP decoder instead of the transformer decoder. "
-             "Each output position is predicted independently from z + a position embedding — "
-             "no cross-token communication.  Forces z to encode all route structure (Phase 1). "
-             "Ignores --decoder-token-dropout, --scheduled-sampling-ratio, and "
-             "--decoder-dim-feedforward (not applicable to an MLP).  "
-             "--decoder-d-model and --decoder-num-layers control the MLP width and depth.",
-    )
-    parser.add_argument("--decoder-token-dropout", type=float, default=0.0,
-                        help="Probability of replacing each decoder input token (positions 1+) "
-                             "with a learned mask embedding during training. Forces the decoder "
-                             "to rely on z rather than exploiting categorical/spatial patterns "
-                             "in the teacher-forced context. Disabled at inference. "
-                             "Suggested range: 0.15–0.25.")
-    parser.add_argument("--freeze-self-attn-epochs", type=int, default=0,
-                        help="Freeze decoder self-attention for this many epochs at the start of "
-                             "training. While frozen, cross-token communication is disabled so the "
-                             "decoder must rely on z (cross-attention) rather than visible-hold "
-                             "context, forcing the encoder to encode richer structure into z early. "
-                             "Self-attention is unfrozen for the remaining epochs. Only meaningful "
-                             "for the masked transformer decoder. Default: 0 (disabled).")
-    parser.add_argument("--decoder-mask-rate", type=float, default=0.0,
-                        help="Eval mask rate for the masked bidirectional decoder. When > 0, enables "
-                             "masked decoder mode: bidirectional attention, loss at masked positions only. "
-                             "At eval/test this exact rate is used (fixed). During training the rate is "
-                             "sampled from Uniform[0, mask_max) each batch when --mask-warmup-epochs > 0, "
-                             "otherwise this fixed rate is used for training too. Suggested: 0.5.")
-    parser.add_argument("--mask-warmup-epochs", type=int, default=0,
-                        help="Epochs over which the training mask-rate maximum ramps from 0 → 1. "
-                             "Each training batch samples mask_rate ~ Uniform[mask_rate_min, epoch/warmup_epochs). "
-                             "After warmup, samples from Uniform[mask_rate_min, 1). "
-                             "Val/test always use the fixed --decoder-mask-rate. Default: 0 (fixed rate).")
-    parser.add_argument("--mask-rate-min", type=float, default=0.0,
-                        help="Minimum training mask rate when dynamic masking is active. "
-                             "Training batches sample mask_rate ~ Uniform[mask_rate_min, mask_max). "
-                             "Default 0.0 samples the full range [0, 1). "
-                             "Raising this (e.g. 0.5) removes easy low-masking batches where the "
-                             "decoder can ignore z and reconstruct from dense visible-hold context, "
-                             "forcing z to contribute on every training step. "
-                             "Val/test always use the fixed --decoder-mask-rate regardless.")
-    parser.add_argument("--scheduled-sampling-ratio", type=float, default=0.0,
-                        help="Target probability of replacing each decoder input token with the "
-                             "model's own prediction from the previous position (scheduled sampling). "
-                             "Unlike --decoder-token-dropout, the replacement is the model's actual "
-                             "predicted token rather than a mask embedding, directly training the "
-                             "model to recover from its own errors. Requires two forward passes per "
-                             "training batch (first pass clean teacher-forced, second pass mixed). "
-                             "Ramped from 0 to this target over --ss-warmup-epochs. "
-                             "Can be combined with --decoder-token-dropout. Suggested: 0.25–0.5.")
-    parser.add_argument("--ss-warmup-epochs", type=int, default=None,
-                        help="Epochs to linearly ramp scheduled-sampling-ratio from 0 to its target. "
-                             "Defaults to --kl-warmup-epochs if not set.")
-    parser.add_argument("--kl-warmup-epochs", type=int, default=None,
-                        help="Linear KL warmup epochs. Defaults to 40%% of total epochs. "
-                             "Ignored when --kl-cycle-epochs > 0.")
-    parser.add_argument("--kl-warmup-offset", type=int, default=0,
-                        help="Epochs to hold kl_beta=0 before the linear warmup ramp begins. "
-                             "Useful for letting the model converge as an autoencoder first. "
-                             "Checkpoints are only saved after offset + warmup epochs. Default 0.")
-    parser.add_argument("--kl-cycle-epochs", type=int, default=0,
-                        help="Cyclic KL annealing: cycle length in epochs.  Each cycle linearly "
-                             "ramps beta 0 → kl-beta over (kl-cycle-epochs × kl-cycle-ratio) "
-                             "epochs, then holds at kl-beta for the rest.  Repeats throughout "
-                             "training, giving repeated z-expansion phases where the decoder is "
-                             "forced to learn z-dependent pathways before KL pressure compresses z. "
-                             "When > 0, overrides --kl-warmup-epochs.  Default 0 (disabled).")
-    parser.add_argument("--kl-cycle-ratio", type=float, default=0.5,
-                        help="Fraction of each cycle spent ramping beta 0 → max.  "
-                             "E.g. 0.5 with --kl-cycle-epochs 60 → 30 ramp + 30 plateau per cycle.  "
-                             "Default 0.5.")
-    parser.add_argument("--grad-clip-norm", type=float, default=1.0)
-    parser.add_argument("--seed", type=int, default=42)
-    parser.add_argument("--checkpoint-path", type=str, default=str(PROJECT_ROOT / "data/route_cvae.pt"))
-    parser.add_argument("--loss-plot-path", type=str, default=str(PROJECT_ROOT / "data/route_cvae_loss_curve.png"))
-    parser.add_argument("--resume", action="store_true")
-    parser.add_argument("--resume-path", type=str, default=None)
-    parser.add_argument("--freeze-encoder", action="store_true",
-                        help="Freeze encoder + bottleneck weights so only the decoder is trained. "
-                             "When combined with --resume, loads encoder/bottleneck weights from the "
-                             "checkpoint with strict=False (decoder keys missing from the checkpoint "
-                             "are initialised randomly). Use to train a new decoder on a pretrained "
-                             "frozen encoder. Implies --reset-best-val.")
-    parser.add_argument("--transfer-encoder-only", action="store_true",
-                        help="Load encoder + bottleneck weights from --resume-path with strict=False "
-                             "(new decoder is randomly initialised) but keep the encoder trainable. "
-                             "Use when resuming from a checkpoint whose decoder architecture differs "
-                             "from the current model (e.g. parallel → transformer). "
-                             "Implies --reset-best-val. Does not require --resume.")
-    parser.add_argument("--reset-best-val", action="store_true",
-                        help="When resuming, reset best_val to inf so the new training regime "
-                             "can save checkpoints. Use when changing kl_beta/free_bits mid-run.")
-    parser.add_argument("--early-stop-delta", type=float, default=None)
-    parser.add_argument("--early-stop-patience", type=int, default=1)
-    parser.add_argument("--free-bits", type=float, default=0.0,
-                        help="Minimum KL per latent dimension (nats). Prevents posterior collapse by "
-                             "clamping each dimension's KL from below before summing. "
-                             "Recommended: 0.5 nats/dim.")
-    parser.add_argument("--pairwise-weight", type=float, default=0.0,
-                        help="Weight for pairwise distance loss (compounded with --numeric-weight). "
-                             "Effective contribution = numeric_weight × pairwise_weight × MSE, so "
-                             "pairwise_weight=1.0 gives one additional numeric-scale term. MSE is "
-                             "between predicted and true L2 distances for all valid hold pairs, "
-                             "normalised by √2. Creates gradient signal for inter-hold spatial "
-                             "structure which per-token x/y MSE alone cannot provide. "
-                             "Suggested starting value: 1.0–4.0.")
-    parser.add_argument("--move-vector-weight", type=float, default=0.0,
-                        help="Weight for move-vector loss (compounded with --numeric-weight). "
-                             "Effective contribution = numeric_weight × move_vector_weight × MSE. "
-                             "Computes MSE on directed Δx/Δy between consecutive holds in sequence "
-                             "order, supervising step direction and size. Unlike pairwise distance "
-                             "loss (rotation-invariant), this directly penalises wrong move "
-                             "directionality and captures step_x_var and move_size. "
-                             "Use instead of or alongside --pairwise-weight. "
-                             "Suggested starting value: 2.0–4.0.")
-    parser.add_argument("--hole-loss-weight", type=float, default=1.0,
-                        help="Multiplier on the hole cross-entropy term in the reconstruction loss. "
-                             "Hole vocab size is 593 (log₂(593)≈9.2 bits) vs type=7 and role=~5, so "
-                             "hole CE dominates gradient signal by ~3× type+role combined and ~150× "
-                             "x/y MSE. Reducing this (e.g. 0.1) shifts the gradient balance toward "
-                             "spatial structure and away from set-membership encoding. "
-                             "Default 1.0 preserves backward compatibility.")
-    args = parser.parse_args()
+    parser = argparse.ArgumentParser(description="Train a route CVAE from TOML settings.", allow_abbrev=False)
+    parser.add_argument("--config", type=Path, default=PROJECT_ROOT / "configs/train_route_cvae.toml",
+                        help="Path to the training TOML preset.")
+    config_path = parser.parse_args().config
+    try:
+        args = load_training_config(config_path)
+        device = select_device(args.device)
+    except (OSError, ValueError) as exc:
+        parser.error(str(exc))
 
     if args.kl_warmup_epochs is None:
-        args.kl_warmup_epochs = max(1, int(math.ceil(0.40 * args.epochs)))
+        args.kl_warmup_epochs = max(1, math.ceil(0.40 * args.epochs))
     if args.kl_warmup_epochs < 0:
-        raise ValueError("--kl-warmup-epochs must be >= 0")
+        raise ValueError("kl_warmup_epochs must be >= 0")
     if args.ss_warmup_epochs is None:
         args.ss_warmup_epochs = args.kl_warmup_epochs
     if args.ss_warmup_epochs < 0:
-        raise ValueError("--ss-warmup-epochs must be >= 0")
+        raise ValueError("ss_warmup_epochs must be >= 0")
     if args.early_stop_delta is not None and args.early_stop_delta < 0:
-        raise ValueError("--early-stop-delta must be >= 0")
+        raise ValueError("early_stop_delta must be >= 0")
     if args.early_stop_patience < 1:
-        raise ValueError("--early-stop-patience must be >= 1")
+        raise ValueError("early_stop_patience must be >= 1")
 
     torch.manual_seed(args.seed)
-    device = select_device()
     print(f"Using device: {device}")
+    if device.type == "cuda":
+        print(f"GPU: {torch.cuda.get_device_name(device)} | PyTorch {torch.__version__} | CUDA {torch.version.cuda}")
 
     samples, vocabs = _load_or_build_samples_and_vocabs(args)
     train_samples, val_samples, test_samples = split_route_samples(
@@ -1175,7 +1009,7 @@ def main() -> None:
 
     epoch_history: list[int] = []
     train_total_history: list[float] = []
-    val_total_history: list[float] = []       # recon + kl_w + floor_pen (adversary excluded — see _compute_batch_losses)
+    val_total_history: list[float] = []
     train_recon_history: list[float] = []
     val_recon_history: list[float] = []
     train_kl_history: list[float] = []
@@ -1293,8 +1127,6 @@ def main() -> None:
             best_val = math.inf
             print(f"Epoch {epoch:03d}: KL warmup complete — tracking best post-warmup checkpoint.")
 
-        # val_m.total_loss = recon + kl_w + floor_pen (adversary excluded at compute time).
-        # This is the right checkpoint criterion: lower = better reconstruction and more active dims.
         if is_post_warmup and val_m.total_loss < best_val:
             best_val = val_m.total_loss
             checkpoint = {

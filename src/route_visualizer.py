@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import argparse
 from collections import Counter
 from pathlib import Path
 
@@ -258,14 +257,3 @@ def visualize_route(climb_name: str, *, sample=None) -> None:
 
     fig.tight_layout()
     plt.show()
-
-
-def main() -> None:
-    parser = argparse.ArgumentParser(description="Visualize a Kilter climb route on board image layers.")
-    parser.add_argument("--climb-name", type=str, default="Alberts dream", help="Exact climb name to visualize.")
-    args = parser.parse_args()
-    visualize_route(args.climb_name)
-
-
-if __name__ == "__main__":
-    main()

@@ -1,12 +1,9 @@
 from __future__ import annotations
 
-import math
-from dataclasses import dataclass
 from typing import Any
 
 import torch
-import torch.nn as nn
-
+from torch import nn
 
 # ---------------------------------------------------------------------------
 # Sinusoidal embedding for scalar coordinates
@@ -180,12 +177,33 @@ class HoldTokenEmbedder(nn.Module):
 # Runtime utilities
 # ---------------------------------------------------------------------------
 
-def select_device() -> torch.device:
-    if torch.cuda.is_available():
-        return torch.device("cuda")
-    if torch.backends.mps.is_available():
-        return torch.device("mps")
-    return torch.device("cpu")
+def select_device(requested: str = "auto") -> torch.device:
+    if requested == "auto":
+        if torch.cuda.is_available():
+            return torch.device("cuda")
+        if torch.backends.mps.is_available():
+            return torch.device("mps")
+        return torch.device("cpu")
+
+    try:
+        device = torch.device(requested)
+    except RuntimeError as exc:
+        raise ValueError(f"Invalid device {requested!r}. Use auto, cpu, mps, cuda, or cuda:N.") from exc
+    if device.type == "cuda":
+        if not torch.cuda.is_available():
+            raise ValueError(
+                f"CUDA was requested but PyTorch {torch.__version__} "
+                f"(CUDA build: {torch.version.cuda}) cannot see an NVIDIA GPU. "
+                "Check nvidia-smi in the environment running this script."
+            )
+        if device.index is not None and device.index >= torch.cuda.device_count():
+            raise ValueError(f"CUDA device index {device.index} is out of range for the visible GPUs.")
+        return device
+    if device.type == "mps" and not torch.backends.mps.is_available():
+        raise ValueError("MPS was requested but is unavailable.")
+    if device.type in {"cpu", "mps"} and device.index is None:
+        return device
+    raise ValueError(f"Invalid device {requested!r}. Use auto, cpu, mps, cuda, or cuda:N.")
 
 
 def iter_minibatches(items: list[Any], batch_size: int, *, shuffle: bool = False):
@@ -239,11 +257,18 @@ def build_model_from_checkpoint(
       2. Runtime ``vocabs`` argument — used for old checkpoints that predate the
          embedded-vocabs change, and during training itself (before the first save).
     """
-    from .route_vae_encoder import RouteTransformerEncoder
-    from .route_vae_mlp_encoder import RouteMlpEncoderConfig, RouteMlpEncoder
+    from .route_vae_bottleneck import (
+        RouteConditionalVAE,
+        RouteVAEBottleneck,
+        RouteVAEBottleneckConfig,
+    )
     from .route_vae_decoder import RouteTransformerDecoder, RouteVAEDecoderConfig
-    from .route_vae_parallel_decoder import RouteParallelDecoder, RouteVAEParallelDecoderConfig
-    from .route_vae_bottleneck import RouteConditionalVAE, RouteVAEBottleneck, RouteVAEBottleneckConfig
+    from .route_vae_encoder import RouteTransformerEncoder
+    from .route_vae_mlp_encoder import RouteMlpEncoder, RouteMlpEncoderConfig
+    from .route_vae_parallel_decoder import (
+        RouteParallelDecoder,
+        RouteVAEParallelDecoderConfig,
+    )
     from .training_utils import DecoderEOSIds
 
     ckpt = torch.load(checkpoint_path, map_location=device, weights_only=False)
@@ -367,13 +392,13 @@ def build_model_from_checkpoint(
 
 
 __all__ = [
-    "ScalarSinusoidalEmbedding",
     "HoldTokenEmbedder",
-    "normalize_minmax",
+    "ScalarSinusoidalEmbedding",
+    "build_model_from_checkpoint",
+    "filter_samples_by_decoder_max_len",
+    "iter_minibatches",
     "normalize_depth",
+    "normalize_minmax",
     "normalize_size",
     "select_device",
-    "iter_minibatches",
-    "filter_samples_by_decoder_max_len",
-    "build_model_from_checkpoint",
 ]

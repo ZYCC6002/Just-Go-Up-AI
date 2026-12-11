@@ -8,30 +8,17 @@ geometrically grounded similarity measure — independent of clustering method,
 projection choice, or hand-picked aggregate features — and checks whether `z`
 neighbors are also EMD neighbors.
 
-Usage:
-    uv run src/data_analysis/route_neighbor_analysis.py \
-        --cluster-cache-path data/routes_new_model_kmeans.pt \
-        --climb-name "undermine" --k 5
-
-    uv run src/data_analysis/route_neighbor_analysis.py \
-        --cluster-cache-path data/routes_new_model_kmeans.pt \
-        --num-random-queries 5 --k 5
+Run with `uv run scripts/route_neighbor_analysis.py`.
 """
 
 from __future__ import annotations
 
 import argparse
-import sys
-from pathlib import Path
 
 import numpy as np
+from _workflow_config import PROJECT_ROOT, parse_workflow_args
 from scipy.spatial.distance import cdist
 from scipy.stats import spearmanr, wasserstein_distance_nd
-
-PROJECT_ROOT = Path(__file__).resolve().parents[2]
-SRC_ROOT = PROJECT_ROOT / "src"
-if str(SRC_ROOT) not in sys.path:
-    sys.path.insert(0, str(SRC_ROOT))
 
 from data_analysis.style_analysis import FEATURE_LABELS, extract_features, load_cache
 
@@ -101,7 +88,7 @@ def main() -> None:
     parser.add_argument("--n-pairs", type=int, default=200,
                         help="Number of random pairs for the aggregate correlation check.")
     parser.add_argument("--seed", type=int, default=42)
-    args = parser.parse_args()
+    args = parse_workflow_args(parser, "neighbors")
 
     rng = np.random.default_rng(args.seed)
 
@@ -146,7 +133,7 @@ def main() -> None:
         farthest = order[-k:]
         random_other = rng.choice([i for i in range(n) if i != qi], size=k, replace=False)
 
-        def _summarize(group, label):
+        def _summarize(group, label, qi):
             emds = np.array([route_emd(samples[qi], samples[j]) for j in group])
             fdiffs = np.array([_feat_diff(features, qi, j) for j in group])
             print(f"  {label:<8s}  z-dist={Zd[qi, group].round(3)}  "
@@ -155,9 +142,9 @@ def main() -> None:
             return emds
 
         print(f"--- Query: \"{samples[qi].name}\" ({samples[qi].num_holds} holds) ---")
-        emd_near = _summarize(nearest, "nearest")
-        emd_rand = _summarize(random_other, "random")
-        emd_far = _summarize(farthest, "farthest")
+        emd_near = _summarize(nearest, "nearest", qi)
+        emd_rand = _summarize(random_other, "random", qi)
+        emd_far = _summarize(farthest, "farthest", qi)
         verdict = "✓ z-neighbors are geometrically closer" if emd_near.mean() < emd_rand.mean() < emd_far.mean() \
             else "✗ ordering not monotonic — inspect manually"
         print(f"  {verdict}")
@@ -172,7 +159,7 @@ def main() -> None:
     print(f"  Spearman(z-distance, EMD): rho={rho:.3f}, p={p:.2e}  (n={len(pairs)} pairs)")
 
     print()
-    print(f"=== k-NN agreement: do z-space neighbors match EMD-space neighbors? ===")
+    print("=== k-NN agreement: do z-space neighbors match EMD-space neighbors? ===")
     print(f"  (fraction of each query's top-{k} z-neighbors that also rank in its top-{k} EMD-neighbors)")
     overlaps = []
     for qi in query_idx:

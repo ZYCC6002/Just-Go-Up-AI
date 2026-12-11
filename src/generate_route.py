@@ -1,14 +1,5 @@
-"""Sample a climbing route from the VAE latent space and visualize it.
-
-Usage:
-    uv run src/generate_route.py --checkpoint-path data/models/gen_model.pt
-    uv run src/generate_route.py --checkpoint-path data/models/gen_model.pt --n-holds 18 --seed 42
-    uv run src/generate_route.py --checkpoint-path data/models/gen_model.pt --output-path data/generated_route.png
-"""
 from __future__ import annotations
 
-import argparse
-import sys
 from collections import Counter
 from pathlib import Path
 
@@ -16,18 +7,8 @@ import matplotlib.pyplot as plt
 import torch
 from matplotlib.patches import Circle
 
-PROJECT_ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(PROJECT_ROOT / "src"))
-
 from database_interfaces.board_lib_interface import BoardLibInterface
-from model_training.model_utils import build_model_from_checkpoint
 from route_visualizer import ROLE_COLORS, _composite_images
-
-# ── Defaults ──────────────────────────────────────────────────────────────────
-
-_DEFAULT_DB   = PROJECT_ROOT / "data" / "raw" / "kilter_database.sqlite"
-_DEFAULT_CKPT = PROJECT_ROOT / "data" / "models" / "gen_model.pt"
-_IMAGES_ROOT  = PROJECT_ROOT / "data" / "raw" / "kilter_images"
 
 _KILTER_LAYOUT_ID  = 1
 _KILTER_PRODUCT_ID = 1
@@ -229,41 +210,3 @@ def visualize_generated_route(
 
 
 # ── CLI ───────────────────────────────────────────────────────────────────────
-
-def main() -> None:
-    parser = argparse.ArgumentParser(description="Generate a route by sampling from the VAE latent space.")
-    parser.add_argument("--checkpoint-path", default=str(_DEFAULT_CKPT))
-    parser.add_argument("--db-path",         default=str(_DEFAULT_DB))
-    parser.add_argument("--n-holds",  type=int, default=15,
-                        help="Number of holds to generate (default 15).")
-    parser.add_argument("--seed",     type=int, default=None,
-                        help="Random seed for reproducibility.")
-    parser.add_argument("--output-path", default=None,
-                        help="Save figure to this path instead of showing it.")
-    args = parser.parse_args()
-
-    device = torch.device("cpu")
-    print(f"Loading checkpoint: {args.checkpoint_path}")
-    model, _ = build_model_from_checkpoint(args.checkpoint_path, vocabs=None, device=device)
-    model.eval()
-
-    ckpt   = torch.load(args.checkpoint_path, map_location="cpu", weights_only=False)
-    vocabs = ckpt["vocabs"]
-
-    print(f"Sampling route with n_holds={args.n_holds}, seed={args.seed}")
-    holds = sample_route(model, vocabs, n_holds=args.n_holds, device=device, seed=args.seed)
-    print(f"Valid holds after EOS filtering: {len(holds)}")
-    for h in holds:
-        print(f"  hole_id={h['hole_id']:5d}  role_id={h['role_id']:<4}  type={h['type_name']}")
-
-    visualize_generated_route(
-        holds,
-        db_path=Path(args.db_path),
-        images_root=_IMAGES_ROOT,
-        title=f"Generated Route  n_holds={args.n_holds}  seed={args.seed}",
-        output_path=Path(args.output_path) if args.output_path else None,
-    )
-
-
-if __name__ == "__main__":
-    main()

@@ -7,7 +7,6 @@ import torch
 
 from .route_vae_encoder import collate_hold_token_batch
 
-
 FEATURE_KEYS = [
 	"type_encoded_id",
 	"role_encoded_id",
@@ -98,29 +97,6 @@ def prepare_teacher_forcing_batch(
 	return decoder_input_batch, categorical_targets
 
 
-def build_condition_tensors(
-	samples: list[Any],
-	*,
-	device: torch.device | None = None,
-) -> tuple[torch.Tensor, torch.Tensor]:
-	"""Create angle and grade tensors from sample metadata."""
-	angles = []
-	grades = []
-
-	def _read(sample: Any, key: str, default: Any = None) -> Any:
-		if isinstance(sample, dict):
-			return sample.get(key, default)
-		return getattr(sample, key, default)
-
-	for sample in samples:
-		angles.append(float(_read(sample, "angle", 0.0)))
-		grades.append(float(_read(sample, "grade", 0.0)))
-
-	angle_t = torch.tensor(angles, dtype=torch.float32, device=device)
-	grade_t = torch.tensor(grades, dtype=torch.float32, device=device)
-	return angle_t, grade_t
-
-
 def prepare_cvae_training_batch(
 	samples: list[Any],
 	*,
@@ -132,8 +108,6 @@ def prepare_cvae_training_batch(
 
 	Expected sample schema:
 	- sample["tokens"]: token dict used by `collate_hold_token_batch`
-	- sample["angle"]: float
-	- sample["grade"]: float | None
 	"""
 	if not samples:
 		raise ValueError("samples must be non-empty")
@@ -141,7 +115,7 @@ def prepare_cvae_training_batch(
 	def _tokens(sample: Any) -> dict[str, torch.Tensor]:
 		if isinstance(sample, dict):
 			return sample["tokens"]
-		return getattr(sample, "tokens")
+		return sample.tokens
 
 	token_samples = [_tokens(sample) for sample in samples]
 	target_batch = collate_hold_token_batch(token_samples)
@@ -197,9 +171,8 @@ def masked_mse(pred: torch.Tensor, target: torch.Tensor, mask: torch.Tensor) -> 
 
 
 __all__ = [
-	"DecoderEOSIds",
 	"FEATURE_KEYS",
-	"build_condition_tensors",
+	"DecoderEOSIds",
 	"masked_mse",
 	"prepare_cvae_training_batch",
 	"prepare_teacher_forcing_batch",

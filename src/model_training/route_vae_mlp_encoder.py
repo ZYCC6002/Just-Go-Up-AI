@@ -5,7 +5,7 @@ shallow MLP — no per-hold token processing.  Serves as a fast baseline to
 measure how much reconstruction loss is achievable from hand-crafted aggregate
 features alone, without any transformer-based hold-sequence reasoning.
 
-Use with ``--mlp-encoder`` in ``train_route_cvae.py``.  The output dict is
+Use with ``mlp_encoder = true`` in the training TOML preset.  The output dict is
 interface-compatible with ``RouteTransformerEncoder``.
 """
 
@@ -14,7 +14,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 import torch
-import torch.nn as nn
+from torch import nn
 
 
 @dataclass
@@ -69,4 +69,4 @@ class RouteMlpEncoder(nn.Module):
         }
 
 
-__all__ = ["RouteMlpEncoderConfig", "RouteMlpEncoder"]
+__all__ = ["RouteMlpEncoder", "RouteMlpEncoderConfig"]

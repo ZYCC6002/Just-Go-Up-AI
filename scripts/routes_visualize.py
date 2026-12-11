@@ -1,15 +1,10 @@
 from __future__ import annotations
 
 import argparse
-import sys
-from pathlib import Path
 from typing import Literal
-import numpy as np
 
-PROJECT_ROOT = Path(__file__).resolve().parents[2]
-SRC_ROOT = PROJECT_ROOT / "src"
-if str(SRC_ROOT) not in sys.path:
-    sys.path.insert(0, str(SRC_ROOT))
+import numpy as np
+from _workflow_config import PROJECT_ROOT, parse_workflow_args
 
 from data_analysis.clustered_analysis_utils import (
     load_cluster_cache,
@@ -41,8 +36,13 @@ def run_analysis(
     visualize_decoded = None
     if click_to_visualize and checkpoint_path is not None:
         import torch as _torch
+
         from generate_route import decode_z_to_holds, visualize_generated_route
-        from model_training import DecoderEOSIds, build_model_from_checkpoint, prepare_cvae_training_batch
+        from model_training import (
+            DecoderEOSIds,
+            build_model_from_checkpoint,
+            prepare_cvae_training_batch,
+        )
 
         _device = _torch.device("cpu")
         _model, _ = build_model_from_checkpoint(checkpoint_path, vocabs=None, device=_device)
@@ -154,17 +154,17 @@ def run_analysis(
     if output_path == "__auto__":
         output_path = str(PROJECT_ROOT / f"data/routes_latent_{method}.png")
 
-    plot_kwargs: dict = dict(
-        title=title,
-        output_path=output_path,
-        show_plot=show_plot,
-        click_to_visualize=click_to_visualize,
-        visualize_decoded=visualize_decoded,
-        n_dims=n_dims,
-        extra_info=extra_info,
-        x_label=axis_labels[0],
-        y_label=axis_labels[1],
-    )
+    plot_kwargs = {
+        "title": title,
+        "output_path": output_path,
+        "show_plot": show_plot,
+        "click_to_visualize": click_to_visualize,
+        "visualize_decoded": visualize_decoded,
+        "n_dims": n_dims,
+        "extra_info": extra_info,
+        "x_label": axis_labels[0],
+        "y_label": axis_labels[1],
+    }
     if n_dims == 3:
         plot_kwargs["z_label"] = axis_labels[2]
 
@@ -238,7 +238,7 @@ def main() -> None:
     )
     parser.add_argument("--tsne-metric", type=str, default="euclidean")
 
-    args = parser.parse_args()
+    args = parse_workflow_args(parser, "plot-latents")
 
     if args.tsne_learning_rate.lower() == "auto":
         tsne_learning_rate: float | Literal["auto"] = "auto"

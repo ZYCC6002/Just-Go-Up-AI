@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
+import sqlite3
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Optional, Sequence
-
-import sqlite3
+from typing import Any, Self
 
 from database_interfaces.hold_metadata_importer import import_kilter_board_csv_metadata
 
@@ -15,23 +15,23 @@ from database_interfaces.hold_metadata_importer import import_kilter_board_csv_m
 class HoldPlacement:
 	placement_id: int
 	role_id: int
-	hole_id: Optional[int]
-	x: Optional[int]
-	y: Optional[int]
-	role_name: Optional[str]
-	metadata: Optional["ExternalHoldMetadata"] = None
+	hole_id: int | None
+	x: int | None
+	y: int | None
+	role_name: str | None
+	metadata: ExternalHoldMetadata | None = None
 
 
 @dataclass(frozen=True)
 class ExternalHoldMetadata:
 	hole_id: int
 	external_hold_id: int
-	type: Optional[str]
-	function: Optional[str]
-	depth: Optional[int]
-	orientation: Optional[int]
-	texture: Optional[int]
-	size: Optional[int]
+	type: str | None
+	function: str | None
+	depth: int | None
+	orientation: int | None
+	texture: int | None
+	size: int | None
 	source: str
 
 
@@ -47,8 +47,8 @@ class Climb:
 	edge_bottom: int
 	edge_top: int
 	angle: float
-	product_id: Optional[int] = None
-	holds: Optional[list[HoldPlacement]] = None
+	product_id: int | None = None
+	holds: list[HoldPlacement] | None = None
 
 	@property
 	def edges(self) -> tuple[int, int, int, int]:
@@ -65,7 +65,7 @@ class BoardLibInterface:
 
 	def __init__(self, db_path: str | Path) -> None:
 		self.db_path = Path(db_path)
-		self._conn: Optional[sqlite3.Connection] = None
+		self._conn: sqlite3.Connection | None = None
 
 	def connect(self) -> sqlite3.Connection:
 		if self._conn is None:
@@ -77,7 +77,7 @@ class BoardLibInterface:
 			self._conn.close()
 			self._conn = None
 
-	def __enter__(self) -> "BoardLibInterface":
+	def __enter__(self) -> Self:
 		self.connect()
 		return self
 
@@ -93,14 +93,10 @@ class BoardLibInterface:
 	def fetchall(self, query: str, params: Sequence[Any] | None = None) -> list[tuple[Any, ...]]:
 		return self.execute(query, params).fetchall()
 
-	def list_tables(self) -> list[str]:
-		rows = self.fetchall("SELECT name FROM sqlite_master WHERE type='table';")
-		return [r[0] for r in rows]
-
 	def get_table_schema(self, table: str) -> list[tuple[Any, ...]]:
 		return self.fetchall(f"PRAGMA table_info({table});")
 
-	def _infer_product_id_from_frames(self, frames: str) -> Optional[int]:
+	def _infer_product_id_from_frames(self, frames: str) -> int | None:
 		pairs = self.parse_frames(frames)
 		placement_ids = sorted({pid for pid, _rid in pairs if pid})
 		if not placement_ids:
@@ -119,7 +115,7 @@ class BoardLibInterface:
 		product_ids = [int(r[0]) for r in rows if r and r[0] is not None]
 		return product_ids[0] if product_ids else None
 
-	def get_climb(self, climb_uuid: str) -> Optional[Climb]:
+	def get_climb(self, climb_uuid: str) -> Climb | None:
 		row = self.execute(
 			"SELECT uuid, layout_id, name, frames, hsm, edge_left, edge_right, edge_bottom, edge_top, angle FROM climbs WHERE uuid = ?",
 			[climb_uuid],
@@ -143,7 +139,7 @@ class BoardLibInterface:
 			product_id=product_id,
 		)
 
-	def get_climb_by_name(self, climb_name: str) -> Optional[Climb]:
+	def get_climb_by_name(self, climb_name: str) -> Climb | None:
 		row = self.execute(
 			"""
 			SELECT uuid
@@ -488,4 +484,4 @@ class BoardLibInterface:
 		)
 
 
-__all__ = ["BoardLibInterface", "Climb", "HoldPlacement", "ExternalHoldMetadata"]
+__all__ = ["BoardLibInterface", "Climb", "ExternalHoldMetadata", "HoldPlacement"]

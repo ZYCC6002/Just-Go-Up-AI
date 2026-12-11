@@ -19,29 +19,17 @@ Architecture context (unconditional VAE):
     remaining z variation is pure style; style feature R² should be moderate–high
   · With use_absolute_pos=False: x_spread/y_spread will have LOW R² (expected)
   · With use_type_feature=False: type-derived features not in z (expected)
-
-Usage:
-    uv run src/data_analysis/style_analysis.py \\
-        --cluster-cache-path data/routes_v6_40deg.pt \\
-        --output-path data/style_analysis.png
 """
 from __future__ import annotations
 
-import argparse
-import sys
 import warnings
-from pathlib import Path
 
-import numpy as np
 import matplotlib
+import numpy as np
+
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
-import matplotlib.gridspec as gridspec
-
-PROJECT_ROOT = Path(__file__).resolve().parents[2]
-SRC_ROOT = PROJECT_ROOT / "src"
-if str(SRC_ROOT) not in sys.path:
-    sys.path.insert(0, str(SRC_ROOT))
+from matplotlib import gridspec
 
 warnings.filterwarnings("ignore")
 
@@ -112,7 +100,7 @@ NOISE_COLOR = "#AAAAAA"
 # ---------------------------------------------------------------------------
 
 def _grade_to_vgrade(grade: float) -> str:
-    return f"V{max(0, int(grade) // 2 - 5)}" if grade >= 10 else f"V0"
+    return f"V{max(0, int(grade) // 2 - 5)}" if grade >= 10 else "V0"
 
 
 def _filter_desc(min_grade, max_grade, min_angle, max_angle) -> str:
@@ -286,7 +274,7 @@ def compute_ridge_probe(
                                  names suffixed with " (MLP)" where MLP was used
     """
     from sklearn.linear_model import RidgeCV
-    from sklearn.model_selection import cross_val_score, KFold
+    from sklearn.model_selection import KFold, cross_val_score
 
     alphas = [0.01, 0.1, 1.0, 10.0, 100.0]
 
@@ -313,8 +301,8 @@ def compute_ridge_probe(
     def _probe_mlp(X: np.ndarray, y: np.ndarray) -> tuple[float | None, float | None]:
         """5-fold CV R² using a small MLP — catches non-linear encoding in z."""
         from sklearn.neural_network import MLPRegressor
-        from sklearn.preprocessing import StandardScaler
         from sklearn.pipeline import make_pipeline
+        from sklearn.preprocessing import StandardScaler
 
         valid = np.isfinite(y)
         if valid.sum() < 20:
@@ -518,7 +506,7 @@ def _plot_scatter(
         ax.text(
             cx, cy, f"C{c}", fontsize=9, fontweight="bold", color=colors[c],
             ha="center", va="center",
-            bbox=dict(boxstyle="round,pad=0.15", fc="white", ec=colors[c], alpha=0.7),
+            bbox={"boxstyle": "round,pad=0.15", "fc": "white", "ec": colors[c], "alpha": 0.7},
         )
     ax.set_title(f"{proj_label} — {method.upper()} clusters in latent space", fontsize=11)
     ax.set_xlabel(proj_label.split()[0] + "-1")
@@ -583,13 +571,13 @@ def _plot_diagnostic(
     grade_note = "  (fixed ✓)" if grade_r2 is None else ""
     angle_note = "  (fixed ✓)" if angle_r2 is None else ""
 
-    txt(0.04, y, f"Grade R² from z:", fontsize=8, color="#333333")
+    txt(0.04, y, "Grade R² from z:", fontsize=8, color="#333333")
     txt(0.98, y, _r2_tag(grade_r2, high_is_good=False) + grade_note, ha="right",
         fontsize=8, fontweight="bold",
         color=_r2_color(grade_r2, high_is_good=False) if grade_r2 is not None else "#2CA02C")
     y -= dh
 
-    txt(0.04, y, f"Angle R² from z:", fontsize=8, color="#333333")
+    txt(0.04, y, "Angle R² from z:", fontsize=8, color="#333333")
     txt(0.98, y, _r2_tag(angle_r2, high_is_good=False) + angle_note, ha="right",
         fontsize=8, fontweight="bold",
         color=_r2_color(angle_r2, high_is_good=False) if angle_r2 is not None else "#2CA02C")
@@ -598,10 +586,10 @@ def _plot_diagnostic(
     y -= dh * 0.4
 
     # --- Genuine PCs ---
-    txt(0.02, y, f"Genuine style dims  (parallel analysis p95):", fontsize=8.5,
+    txt(0.02, y, "Genuine style dims  (parallel analysis p95):", fontsize=8.5,
         fontweight="bold", color="#222222"); y -= dh
     dim_color = "#2CA02C" if n_genuine >= 2 else ("#FF7F0E" if n_genuine == 1 else "#D62728")
-    txt(0.04, y, f"PCs > noise:", fontsize=8, color="#333333")
+    txt(0.04, y, "PCs > noise:", fontsize=8, color="#333333")
     txt(0.98, y, f"{n_genuine} of {latent_dim}", ha="right", fontsize=8,
         fontweight="bold", color=dim_color)
     y -= dh * 0.4
@@ -699,7 +687,7 @@ def _plot_pc_scatter(
     if noise_mask.any():
         ax.scatter(pc_scores[noise_mask, 0], pc_scores[noise_mask, 1],
                    c=NOISE_COLOR, s=4, alpha=0.2, linewidths=0, rasterized=True)
-    for c, st in stats.items():
+    for c in stats:
         mask = cluster_ids == c
         ax.scatter(pc_scores[mask, 0], pc_scores[mask, 1],
                    c=colors[c], s=8, alpha=0.5, linewidths=0,
@@ -707,7 +695,7 @@ def _plot_pc_scatter(
         cx, cy = pc_scores[mask, 0].mean(), pc_scores[mask, 1].mean()
         ax.text(cx, cy, f"C{c}", fontsize=8, fontweight="bold", color=colors[c],
                 ha="center", va="center",
-                bbox=dict(boxstyle="round,pad=0.1", fc="white", ec=colors[c], alpha=0.7))
+                bbox={"boxstyle": "round,pad=0.1", "fc": "white", "ec": colors[c], "alpha": 0.7})
 
     ev1 = pc_ev_ratio[0] * 100 if len(pc_ev_ratio) > 0 else 0
     ev2 = pc_ev_ratio[1] * 100 if len(pc_ev_ratio) > 1 else 0
@@ -734,7 +722,7 @@ def _plot_grade_box(
         grade_data.append(g if len(g) > 0 else np.array([0.0]))
 
     bp = ax.boxplot(grade_data, patch_artist=True, notch=False,
-                    flierprops=dict(marker=".", markersize=2, alpha=0.4))
+                    flierprops={"marker": ".", "markersize": 2, "alpha": 0.4})
     for patch, c in zip(bp["boxes"], unique):
         patch.set_facecolor(colors[c]); patch.set_alpha(0.75)
 
@@ -898,123 +886,3 @@ def print_cluster_report(
 # ---------------------------------------------------------------------------
 # Entry point
 # ---------------------------------------------------------------------------
-
-def main() -> None:
-    parser = argparse.ArgumentParser(
-        description="VAE cluster style analysis."
-    )
-    parser.add_argument("--cluster-cache-path", type=str,
-                        default=str(PROJECT_ROOT / "data/routes_clustered.pt"))
-    parser.add_argument("--output-path", type=str,
-                        default=str(PROJECT_ROOT / "data/style_analysis.png"))
-    parser.add_argument("--max-routes", type=int, default=None)
-    parser.add_argument("--min-grade", type=float, default=None,
-                        help="Keep routes with floor(grade) >= this (e.g. 22 for V6).")
-    parser.add_argument("--max-grade", type=float, default=None,
-                        help="Keep routes with floor(grade) <= this (e.g. 22 for V6).")
-    parser.add_argument("--min-angle", type=float, default=None)
-    parser.add_argument("--max-angle", type=float, default=None)
-    parser.add_argument("--no-grade-panel", action="store_true",
-                        help="Omit the grade distribution panel (useful for micro-clusters "
-                             "where grade has no variance).")
-    parser.add_argument("--no-umap", action="store_true",
-                        help="Use PCA for 2D scatter instead of UMAP.")
-    parser.add_argument("--umap-n-neighbors", type=int, default=30)
-    parser.add_argument("--umap-min-dist", type=float, default=0.1)
-    parser.add_argument("--n-permutations", type=int, default=200,
-                        help="Number of permutations for parallel analysis (default 200).")
-    parser.add_argument("--seed", type=int, default=42)
-    args = parser.parse_args()
-
-    print(f"Loading cache: {args.cluster_cache_path}")
-    samples, latent_matrix, cluster_ids, payload = load_cache(args.cluster_cache_path)
-
-    if args.max_routes is not None:
-        samples       = samples[:args.max_routes]
-        latent_matrix = latent_matrix[:args.max_routes]
-        cluster_ids   = cluster_ids[:args.max_routes]
-
-    any_filter = any(x is not None for x in [
-        args.min_grade, args.max_grade, args.min_angle, args.max_angle,
-    ])
-    if any_filter:
-        samples, latent_matrix, cluster_ids, n_filtered = filter_by_grade_angle(
-            samples, latent_matrix, cluster_ids,
-            min_grade=args.min_grade, max_grade=args.max_grade,
-            min_angle=args.min_angle, max_angle=args.max_angle,
-        )
-        if n_filtered:
-            print(f"  Filtered out {n_filtered} routes by grade/angle → {len(samples)} remaining")
-        if not samples:
-            raise SystemExit("No routes remain after grade/angle filter.")
-
-    print(f"  {len(samples)} routes, {latent_matrix.shape[1]}D latent space")
-    unique, counts = np.unique(cluster_ids, return_counts=True)
-    for u, c in zip(unique.tolist(), counts.tolist()):
-        print(f"  {'noise' if u == -1 else f'cluster {u}'}: {c}")
-
-    print("Extracting interpretable features...")
-    features = extract_features(samples)
-
-    print(f"Running parallel analysis ({args.n_permutations} permutations)...")
-    real_ev, real_evr, noise_p95_ev, n_genuine = parallel_analysis(
-        latent_matrix, n_permutations=args.n_permutations, seed=args.seed,
-    )
-    # Convert noise p95 eigenvalues to explained-variance-ratio scale for plotting
-    total_var = real_ev.sum()
-    noise_p95_evr = noise_p95_ev / total_var if total_var > 0 else noise_p95_ev
-    print(f"  Genuine style PCs (p95): {n_genuine} of {latent_matrix.shape[1]}")
-
-    print("Computing PC feature correlations (all PCs >5% variance)...")
-    # Compute all PCs so we can filter by the >5% threshold in the plot/report
-    n_pcs_to_compute = min(latent_matrix.shape[1], latent_matrix.shape[0] - 1)
-    pc_scores, pc_ev_ratio, pc_cors = compute_pc_analysis(
-        latent_matrix, features, n_pcs=n_pcs_to_compute,
-    )
-
-    print("Computing cluster statistics...")
-    stats = cluster_stats(features, cluster_ids)
-
-    print("Running Ridge R² probes...")
-    ridge_results = compute_ridge_probe(latent_matrix, samples, features)
-    grade_r2 = ridge_results.get("grade_r2")
-    angle_r2 = ridge_results.get("angle_r2")
-    print(f"  Grade R²: {f'{grade_r2:.4f}' if grade_r2 is not None else 'N/A (no grade variance)'}")
-    print(f"  Angle R²: {f'{angle_r2:.4f}' if angle_r2 is not None else 'N/A (no angle variance)'}")
-
-    n_noise = int((cluster_ids == -1).sum())
-    print_cluster_report(
-        stats, ridge_results,
-        n_genuine, n_noise, pc_cors, pc_ev_ratio=pc_ev_ratio,
-    )
-
-    print("Computing 2D projection for scatter...")
-    projected_2d, proj_label = project_2d(
-        latent_matrix,
-        use_umap=not args.no_umap,
-        n_neighbors=args.umap_n_neighbors,
-        min_dist=args.umap_min_dist,
-        seed=args.seed,
-    )
-
-    method = payload.get("method", "kmeans")
-    fdesc  = _filter_desc(args.min_grade, args.max_grade, args.min_angle, args.max_angle)
-    title_suffix = f"  —  {method.upper()}, {len(stats)} clusters  |  {fdesc}"
-
-    print("Generating figure...")
-    make_figure(
-        projected_2d, proj_label,
-        pc_scores, pc_ev_ratio,
-        real_evr, noise_p95_evr, n_genuine,
-        features, cluster_ids, stats,
-        ridge_results,
-        latent_dim=latent_matrix.shape[1],
-        method=method,
-        title_suffix=title_suffix,
-        show_grade_panel=not args.no_grade_panel,
-        output_path=args.output_path,
-    )
-
-
-if __name__ == "__main__":
-    main()

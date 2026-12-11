@@ -41,12 +41,12 @@ Contains labelled data for the standard 12x12 Kilter board holds
 SQLite DB (kilter_database.sqlite)
     └─ database_interfaces/board_lib_interface.py   ← thin DB wrapper
         └─ data_preprocessing/route_preprocessing.py  ← builds RouteSample list + vocabs
-            └─ model_training/train_route_cvae.py      ← trains VAE, saves checkpoint
-                └─ data_analysis/routes_cluster.py   ← extracts latents, KMeans or HDBSCAN
-                    ├─ data_analysis/routes_visualize.py         ← PCA / UMAP / t-SNE scatter
-                    ├─ data_analysis/style_analysis.py           ← cluster style profiling
-                    └─ data_analysis/route_neighbor_analysis.py  ← z-space neighbor validation
-src/route_visualizer.py  ← standalone board image renderer (clickable from scatter plots)
+            └─ scripts/train_route_cvae.py      ← trains VAE, saves checkpoint
+                └─ scripts/routes_cluster.py   ← extracts latents, KMeans or HDBSCAN
+                    ├─ scripts/routes_visualize.py         ← PCA / UMAP / t-SNE scatter
+                    ├─ scripts/style_analysis.py           ← cluster style profiling
+                    └─ scripts/route_neighbor_analysis.py  ← z-space neighbor validation
+scripts/route_visualizer.py  ← standalone board image renderer (clickable from scatter plots)
 ```
 
 The **VAE model** (`RouteConditionalVAE`) pairs one encoder with one decoder:
@@ -117,9 +117,9 @@ A 9-dimensional summary of the full hold set (CLS token) is prepended to the seq
 
 Without explicit safeguards the decoder can reconstruct routes from the teacher-forced token sequence alone, ignoring `z` entirely. Two mechanisms prevent this:
 
-**Free bits** (`--free-bits`, recommended 1.0): each latent dimension's KL is clamped from below at 1.0 nats before summing. With `latent_dim=16` this forces KL ≥ 16.0 nats total, making full collapse infeasible.
+**Free bits** (`free_bits`, recommended 1.0): each latent dimension's KL is clamped from below at 1.0 nats before summing. With `latent_dim=16` this forces KL ≥ 16.0 nats total, making full collapse infeasible.
 
-**Decoder token dropout** (`--decoder-token-dropout`, recommended 0.5): during training, each decoder input token at positions 1+ is replaced with a learned `mask_token` embedding with probability 0.5. This forces the decoder to rely on `z` for hold structure rather than exploiting teacher-forced context. Dropout is disabled at inference.
+**Decoder token dropout** (`decoder_token_dropout`, recommended 0.5): during training, each decoder input token at positions 1+ is replaced with a learned `mask_token` embedding with probability 0.5. This forces the decoder to rely on `z` for hold structure rather than exploiting teacher-forced context. Dropout is disabled at inference.
 
 ### Route embedding pooling
 
@@ -127,7 +127,7 @@ Without explicit safeguards the decoder can reconstruct routes from the teacher-
 
 ### KL scheduling
 
-KL pressure is ramped up gradually during training (`--kl-warmup-epochs`) so the model first learns reconstruction, then is pushed toward a smooth, informative latent space. `--kl-beta` (typically 0.03–0.1) keeps beta below 1.0 to preserve style capacity in `z` relative to a standard VAE.
+KL pressure is ramped up gradually during training (`kl_warmup_epochs`) so the model first learns reconstruction, then is pushed toward a smooth, informative latent space. `kl_beta` (typically 0.03–0.1) keeps beta below 1.0 to preserve style capacity in `z` relative to a standard VAE.
 
 ---
 
@@ -158,107 +158,31 @@ Requirements:
 - Python >= 3.13
 - Dependencies listed in [pyproject.toml](pyproject.toml)
 
+Run `uv sync --locked` to install the dependencies, then run `uv run --locked pre-commit install` once per clone to enable Ruff checks on staged Python files.
+
 ---
 
 ## Usage
 
-### 1) Train VAE
+Run each workflow directly from the repo root with `uv run scripts/<file>.py`. For example, start training with `uv run scripts/train_route_cvae.py`.
 
-```bash
-python src/model_training/train_route_cvae.py \
-  --latent-dim 16 --free-bits 1.0 --kl-beta 0.1 \
-  --decoder-token-dropout 0.5
-```
+| Script | What it does | Settings |
+|---|---|---|
+| [train_route_cvae.py](scripts/train_route_cvae.py) | Train a route CVAE and save a checkpoint | [Training preset](configs/train_route_cvae.toml) |
+| [routes_cluster.py](scripts/routes_cluster.py) | Build a K-means or HDBSCAN latent cluster cache | `[cluster]` |
+| [routes_visualize.py](scripts/routes_visualize.py) | Plot a cluster cache with PCA, UMAP, or t-SNE | `[plot-latents]` |
+| [style_analysis.py](scripts/style_analysis.py) | Plot route style diagnostics and print cluster summaries | `[style]` |
+| [route_neighbor_analysis.py](scripts/route_neighbor_analysis.py) | Compare latent neighbors with hold-layout distances | `[neighbors]` |
+| [route_visualizer.py](scripts/route_visualizer.py) | Render a named climb on the board | `[plot-route]` |
+| [generate_route.py](scripts/generate_route.py) | Generate and render a route from a checkpoint | `[generate]` |
 
-Key options:
+Edit the corresponding table in [configs/workflows.toml](configs/workflows.toml) for analysis and rendering tasks. Workflow paths are relative to the repo root. Cluster first, then use its output path as the cache path for plotting, style, or neighbor analysis. Set `n_dims = 3` for an interactive 3D latent plot.
 
-| Flag | Purpose |
-|------|---------|
-| `--rebuild-cache` | Regenerate preprocessed route cache from DB |
-| `--resume` / `--resume-path` | Continue training from checkpoint |
-| `--transfer-encoder-only` | Load encoder+bottleneck only; reinitialise decoder (use when decoder architecture changes) |
-| `--freeze-encoder` | Keep encoder weights fixed while training decoder |
-| `--reset-best-val` | Reset best-val tracking when resuming |
-| `--latent-dim` | Latent space dimensionality (recommended 16) |
-| `--free-bits` | Minimum KL per latent dim in nats (recommended 1.0) |
-| `--kl-beta` | KL weight (recommended 0.03–0.1) |
-| `--kl-warmup-epochs` | Epochs to ramp KL from 0 to `kl_beta` |
-| `--decoder-token-dropout` | Fraction of decoder input tokens masked during training (recommended 0.5) |
-| `--decoder-mask-rate` | Alternative: mask this fixed fraction of tokens regardless of position |
-| `--numeric-weight` | Weight on coordinate MSE in reconstruction loss |
-| `--move-vector-weight` | Additional loss on move-vector MSE (scaled by `numeric_weight`) |
-| `--hole-loss-weight` | Weight on hole-ID cross-entropy (reduce from 1.0 to shift gradient toward spatial structure) |
-| `--encoder-d-model` / `--encoder-nhead` / `--encoder-num-layers` | Encoder transformer size |
-| `--decoder-d-model` / `--decoder-num-layers` | Decoder transformer size |
-| `--use-type-feature` / `--no-use-type-feature` | Toggle hold-type embedding (changing this requires `--rebuild-cache`) |
-| `--use-absolute-pos` / `--no-use-absolute-pos` | Toggle sinusoidal x/y embeddings |
-| `--mlp-encoder` / `--no-mlp-encoder` | Use MLP encoder baseline instead of transformer encoder |
-| `--parallel-decoder` / `--no-parallel-decoder` | Use non-autoregressive parallel MLP decoder instead of transformer decoder |
+Training settings live in TOML. The [training notebook](notebooks/train_route_cvae.ipynb) launches `scripts/train_route_cvae.py` with the same preset. The preset resumes a run. Set `resume = false` and `reset_best_val = false` to start fresh. Relative training paths resolve against `DATA_ROOT`, which defaults to `data/` locally and is set by the notebook in Colab. The [training schema](src/model_training/training_config.py) lists all keys and defaults.
 
-### 2) Cluster the latent space
+Any task accepts `--config <path>` to select a different TOML file. Analysis configs use underscore-separated keys, `true` to enable switches, and arrays for repeatable values such as climb names. Omitted settings use the underlying workflow defaults.
 
-```bash
-# K-means (6 clusters, all routes)
-python src/data_analysis/routes_cluster.py \
-  --method kmeans --n-clusters 6 \
-  --cluster-cache-path data/routes_kmeans_original.pt
-
-# K-means filtered to V6 @ 40°
-python src/data_analysis/routes_cluster.py \
-  --method kmeans --n-clusters 6 \
-  --min-grade 22 --max-grade 22 --min-angle 40 --max-angle 40 \
-  --cluster-cache-path data/routes_v6_40deg_kmeans.pt
-
-# HDBSCAN with UMAP pre-reduction (recommended for manifold data)
-python src/data_analysis/routes_cluster.py \
-  --method hdbscan --pre-reduce --pre-reduce-method umap --pre-reduce-dims 5 \
-  --umap-n-neighbors 50 --umap-min-dist 0.0 \
-  --hdbscan-min-cluster-size 200 --hdbscan-min-samples 15 --no-noise \
-  --cluster-cache-path data/routes_hdbscan_umap.pt
-```
-
-### 3) Visualize clustered latents
-
-```bash
-python src/data_analysis/routes_visualize.py --method pca  --cluster-cache-path data/routes_kmeans_original.pt --show
-python src/data_analysis/routes_visualize.py --method umap --cluster-cache-path data/routes_hdbscan_umap.pt --show
-python src/data_analysis/routes_visualize.py --method tsne --cluster-cache-path data/routes_kmeans_original.pt --show
-
-# 3D rotatable plot
-python src/data_analysis/routes_visualize.py --method umap --cluster-cache-path data/routes_kmeans_original.pt --n-dims 3 --show
-```
-
-Click any point in the scatter plot to render that route on a board image. Add `--n-dims 3` for a rotatable 3D projection (default is 2).
-
-### 4) Style analysis
-
-```bash
-python src/data_analysis/style_analysis.py \
-  --cluster-cache-path data/routes_v6_40deg_kmeans.pt \
-  --output-path data/style_analysis.png
-```
-
-Produces a multi-panel figure (UMAP scatter, PCA variance, feature heatmap, PCA scatter, grade distributions, Ridge diagnostics) and prints a per-cluster summary table to stdout.
-
-### 5) Neighbor analysis
-
-```bash
-python src/data_analysis/route_neighbor_analysis.py \
-  --cluster-cache-path data/routes_kmeans_original.pt \
-  --climb-name "Alberts dream" --climb-name "undermine" \
-  --k 5 --max-routes 1500
-
-# Random queries instead of named climbs
-python src/data_analysis/route_neighbor_analysis.py \
-  --cluster-cache-path data/routes_kmeans_original.pt \
-  --num-random-queries 5 --k 5 --n-pairs 200
-```
-
-### 6) Visualize a single route
-
-```bash
-python src/route_visualizer.py --climb-name "Alberts dream"
-```
+For NVIDIA training, set `device = "cuda"` in the training preset to require a GPU. The default `"auto"` prefers CUDA when available. The trainer logs the GPU name and PyTorch CUDA version before loading data. In WSL, verify that `nvidia-smi` sees the card from the same terminal. WSL uses the Windows NVIDIA driver. [NVIDIA CUDA on WSL guide](https://docs.nvidia.com/cuda/wsl-user-guide/)
 
 ---
 
@@ -287,31 +211,15 @@ Key diagnostics:
 - **Genuine style PCs**: 8/16 — more style PCs than in the global case (no difficulty gradient consuming capacity)
 - **Strongly encoded features** (R² ≥ 0.3): `num_holds` (0.88), `foot_frac` (0.68), `jug_frac` (0.66), `step_height` (0.66), `crowding` (0.64), `crimp_frac` (0.50), `knn_move_dist` (0.20)
 
-To regenerate:
+To regenerate either figure, set `[cluster].checkpoint_path` to `data/models/analysis_model.pt`, use K-means with six clusters and `max_routes = 5000`, then run `scripts/routes_cluster.py` and `scripts/style_analysis.py` with these settings.
 
-```bash
-# Global (5,000 routes)
-python src/data_analysis/routes_cluster.py \
-  --checkpoint-path data/models/analysis_model.pt \
-  --method kmeans --n-clusters 6 --max-routes 5000 \
-  --cluster-cache-path data/analysis/global_kmeans.pt
-
-python src/data_analysis/style_analysis.py \
-  --cluster-cache-path data/analysis/global_kmeans.pt \
-  --output-path data/analysis/style_global.png
-
-# V6 @ 40° (all ~903 available routes)
-python src/data_analysis/routes_cluster.py \
-  --checkpoint-path data/models/analysis_model.pt \
-  --method kmeans --n-clusters 6 --max-routes 5000 \
-  --min-grade 22 --max-grade 22 --min-angle 40 --max-angle 40 \
-  --cluster-cache-path data/analysis/v6_40deg_kmeans.pt
-
-python src/data_analysis/style_analysis.py \
-  --cluster-cache-path data/analysis/v6_40deg_kmeans.pt \
-  --output-path data/analysis/style_v6_40deg.png \
-  --no-grade-panel
-```
+| Setting | Global | V6 at 40° |
+|---|---|---|
+| `cluster_cache_path` in both tables | `data/analysis/global_kmeans.pt` | `data/analysis/v6_40deg_kmeans.pt` |
+| `min_grade` and `max_grade` in `[cluster]` | Omit | `22` |
+| `min_angle` and `max_angle` in `[cluster]` | Omit | `40` |
+| `output_path` in `[style]` | `data/analysis/style_global.png` | `data/analysis/style_v6_40deg.png` |
+| `no_grade_panel` in `[style]` | `false` | `true` |
 
 ---
 

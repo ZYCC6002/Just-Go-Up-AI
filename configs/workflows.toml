@@ -1,0 +1,37 @@
+# Workflow paths are relative to the repository root.
+# Omitted options use the underlying script defaults.
+
+[cluster]
+checkpoint_path = "data/route_cvae.pt"
+cluster_cache_path = "data/routes_kmeans_original.pt"
+method = "kmeans"
+n_clusters = 6
+max_routes = 5000
+# For V6 at 40 degrees:
+# min_grade = 22
+# max_grade = 22
+# min_angle = 40
+# max_angle = 40
+
+[plot-latents]
+cluster_cache_path = "data/routes_kmeans_original.pt"
+method = "pca"
+n_dims = 2
+show = true
+
+[style]
+cluster_cache_path = "data/routes_kmeans_original.pt"
+output_path = "data/style_analysis.png"
+
+[neighbors]
+cluster_cache_path = "data/routes_kmeans_original.pt"
+climb_name = ["Alberts dream", "undermine"]
+k = 5
+max_routes = 1500
+
+[plot-route]
+climb_name = "Alberts dream"
+
+[generate]
+checkpoint_path = "data/route_cvae.pt"
+n_holds = 15
