@@ -35,3 +35,12 @@ climb_name = "Alberts dream"
 [generate]
 checkpoint_path = "data/route_cvae.pt"
 n_holds = 15
+
+[style-retrieval]
+angle = 40
+grade_band = 22 # V6
+k = 5
+num_random_queries = 5
+hold_count_weight = 0.25
+# climb_name = ["A route name"]
+# output_path = "data/analysis/style_retrieval.csv"

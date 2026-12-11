@@ -4,7 +4,8 @@ from dataclasses import dataclass
 from typing import Any
 
 import torch
-import torch.nn as nn
+from torch import nn
+from torch.nn.utils.rnn import pad_sequence
 
 from .model_utils import (
     HoldTokenEmbedder,
@@ -171,22 +172,12 @@ def collate_hold_token_batch(samples: list[dict[str, Any]]) -> dict[str, torch.T
 
     lengths = [int(s["type_encoded_id"].shape[0]) for s in samples]
     max_len = max(lengths)
-    batch_size = len(samples)
 
-    def _pad_1d(tensor: torch.Tensor, target_len: int) -> torch.Tensor:
-        if tensor.shape[0] == target_len:
-            return tensor
-        pad = torch.zeros(target_len - tensor.shape[0], dtype=tensor.dtype, device=tensor.device)
-        return torch.cat([tensor, pad], dim=0)
-
-    batch: dict[str, torch.Tensor] = {}
-    for key in FEATURE_KEYS:
-        batch[key] = torch.stack([_pad_1d(s[key], max_len) for s in samples], dim=0)
-
-    padding_mask = torch.ones((batch_size, max_len), dtype=torch.bool)
-    for i, length in enumerate(lengths):
-        padding_mask[i, :length] = False
-    batch["padding_mask"] = padding_mask
+    batch = {
+        key: pad_sequence([sample[key] for sample in samples], batch_first=True)
+        for key in FEATURE_KEYS
+    }
+    batch["padding_mask"] = torch.arange(max_len)[None, :] >= torch.tensor(lengths)[:, None]
 
     # shape_desc is per-sample (not per-hold) — stack without padding.
     if "shape_desc" in samples[0]:
@@ -204,8 +195,8 @@ def collate_hold_token_batch(samples: list[dict[str, Any]]) -> dict[str, torch.T
 
 
 __all__ = [
-    "RouteVAEEncoderConfig",
     "RouteTransformerEncoder",
+    "RouteVAEEncoderConfig",
     "ScalarSinusoidalEmbedding",
     "collate_hold_token_batch",
 ]

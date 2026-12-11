@@ -120,7 +120,7 @@ def prepare_cvae_training_batch(
 	token_samples = [_tokens(sample) for sample in samples]
 	target_batch = collate_hold_token_batch(token_samples)
 	if device is not None:
-		target_batch = {k: v.to(device) for k, v in target_batch.items()}
+		target_batch = {k: v.to(device, non_blocking=True) for k, v in target_batch.items()}
 
 	decoder_input_batch, categorical_targets = prepare_teacher_forcing_batch(
 		target_batch,

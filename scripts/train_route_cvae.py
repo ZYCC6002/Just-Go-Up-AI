@@ -5,6 +5,7 @@ import math
 import random
 from dataclasses import dataclass
 from pathlib import Path
+from time import perf_counter
 from typing import Any
 
 import matplotlib.pyplot as plt
@@ -52,10 +53,37 @@ class EpochMetrics:
     total_loss: float
     categorical_loss: float
     numeric_loss: float
-    kl_raw: float       # unweighted KL — for kl=X(+Y) diagnostics, not the loss contribution
+    kl_raw: float       # unweighted KL before applying free bits
     num_batches: int
     pairwise_loss: float = 0.0      # unweighted pairwise distance MSE (0 when pairwise_weight=0)
     move_vector_loss: float = 0.0   # unweighted move-vector MSE (0 when move_vector_weight=0)
+
+
+def _log(message: str) -> None:
+    print(message, flush=True)
+
+
+def _loss_components(
+    metrics: EpochMetrics, args: TrainingConfig, *, include_auxiliary: bool = True
+) -> dict[str, float]:
+    reconstruction = metrics.categorical_loss + args.numeric_weight * metrics.numeric_loss
+    pairwise = args.numeric_weight * args.pairwise_weight * metrics.pairwise_loss
+    move_vector = args.numeric_weight * args.move_vector_weight * metrics.move_vector_loss
+    components = {
+        "loss": metrics.total_loss,
+        "reconstruction": reconstruction,
+        "weighted KL": metrics.total_loss - reconstruction - pairwise - move_vector,
+        "raw KL": metrics.kl_raw,
+    }
+    if include_auxiliary and args.pairwise_weight > 0:
+        components["weighted pairwise"] = pairwise
+    if include_auxiliary and args.move_vector_weight > 0:
+        components["weighted move vector"] = move_vector
+    return components
+
+
+def _format_losses(components: dict[str, float]) -> str:
+    return " | ".join(f"{name} {value:.4f}" for name, value in components.items())
 
 
 def _compute_kl_beta(
@@ -134,9 +162,6 @@ def _compute_move_vector_loss(
 
     # Include a pair only when both adjacent positions are non-padded.
     pair_mask = valid_mask[:, 1:] & valid_mask[:, :-1]   # [B, L-1]
-    if not pair_mask.any():
-        return x_pred.new_tensor(0.0)
-
     return masked_mse(dx_pred, dx_tgt, pair_mask) + masked_mse(dy_pred, dy_tgt, pair_mask)
 
 
@@ -242,7 +267,6 @@ def _save_loss_curve(
     fig.tight_layout()
     fig.savefig(output_path, dpi=180)
     plt.close(fig)
-    print(f"Saved loss curve: {output_path}")
 
 
 def _set_decoder_self_attn_frozen(model: RouteConditionalVAE, frozen: bool) -> int:
@@ -386,31 +410,30 @@ def _build_model(
 
     total_params = sum(p.numel() for p in model.parameters())
     if use_mlp_encoder:
-        print(
-            f"Encoder (MLP baseline): shape_desc_dim={mlp_enc_cfg.shape_desc_dim} "
-            f"d_model={mlp_enc_cfg.d_model} layers={mlp_enc_cfg.num_layers}"
+        _log(
+            f"Encoder     MLP, {mlp_enc_cfg.num_layers} layers, width {mlp_enc_cfg.d_model}, "
+            f"{mlp_enc_cfg.shape_desc_dim} shape features"
         )
     else:
-        print(
-            f"Encoder: d_model={enc_cfg.d_model} nhead={enc_cfg.nhead} "
-            f"layers={enc_cfg.num_layers} ffn={enc_cfg.dim_feedforward}"
+        _log(
+            f"Encoder     Transformer, {enc_cfg.num_layers} layers, width {enc_cfg.d_model}, "
+            f"{enc_cfg.nhead} attention heads, feed-forward width {enc_cfg.dim_feedforward}"
         )
     if use_parallel_decoder:
-        print(
-            f"Decoder (parallel MLP): d_model={dec_cfg.d_model} "
-            f"mlp_depth={dec_cfg.mlp_depth}"
+        _log(
+            f"Decoder     Parallel MLP, depth {dec_cfg.mlp_depth}, width {dec_cfg.d_model}"
         )
     elif decoder_mask_rate > 0.0:
-        print(
-            f"Decoder (masked bidirectional + AdaLN): d_model={dec_cfg.d_model} nhead={dec_cfg.nhead} "
-            f"layers={dec_cfg.num_layers} ffn={dec_cfg.dim_feedforward} mask_rate={dec_cfg.mask_rate}"
+        _log(
+            f"Decoder     Masked bidirectional Transformer (AdaLN), {dec_cfg.num_layers} layers, "
+            f"width {dec_cfg.d_model}, {dec_cfg.nhead} attention heads, mask rate {dec_cfg.mask_rate:g}"
         )
     else:
-        print(
-            f"Decoder (autoregressive + AdaLN): d_model={dec_cfg.d_model} nhead={dec_cfg.nhead} "
-            f"layers={dec_cfg.num_layers} ffn={dec_cfg.dim_feedforward}"
+        _log(
+            f"Decoder     Autoregressive Transformer (AdaLN), {dec_cfg.num_layers} layers, "
+            f"width {dec_cfg.d_model}, {dec_cfg.nhead} attention heads"
         )
-    print(f"Total parameters: {total_params:,}")
+    _log(f"Model       {latent_dim} latent dimensions, {total_params:,} parameters")
 
     eos_ids = DecoderEOSIds(
         type_eos_id=model.decoder.type_eos_id,
@@ -439,10 +462,10 @@ def _load_or_build_samples_and_vocabs(args: TrainingConfig) -> tuple[list[Any], 
     if cache_path.exists() and not args.rebuild_cache:
         payload = torch.load(cache_path, map_location="cpu", weights_only=False)
         if payload.get("cache_key") == cache_key:
-            print(f"Loaded preprocessed dataset cache: {cache_path}")
+            _log(f"Dataset     Loaded {len(payload['samples']):,} routes from {cache_path}")
             return payload["samples"], payload["vocabs"]
 
-    print("Building dataset from DB (cache miss)...")
+    _log(f"Dataset     Preprocessing routes from {args.db_path}")
     samples, vocabs = build_training_samples_from_db(
         args.db_path,
         require_full_metadata=args.require_full_metadata,
@@ -454,7 +477,7 @@ def _load_or_build_samples_and_vocabs(args: TrainingConfig) -> tuple[list[Any], 
         min_ascensionist_count=args.min_ascensionist_count,
     )
     torch.save({"cache_key": cache_key, "samples": samples, "vocabs": vocabs}, cache_path)
-    print(f"Saved preprocessed dataset cache: {cache_path}")
+    _log(f"Dataset     Cached {len(samples):,} routes at {cache_path}")
     return samples, vocabs
 
 
@@ -565,7 +588,7 @@ def _compute_batch_losses(
     autoregressive: bool = False,
     ss_ratio: float = 0.0,
     train_mask_rate: float | None = None,
-) -> tuple[torch.Tensor, dict[str, float]]:
+) -> tuple[torch.Tensor, torch.Tensor]:
     prepared = prepare_cvae_training_batch(
         batch_samples, eos_ids=eos_ids, device=device, ignore_index=ignore_index
     )
@@ -696,7 +719,7 @@ def _compute_batch_losses(
     # lie in [0, √2].  Dividing by √2 maps to [0, 1], keeping scale comparable
     # to per-token numeric_loss.  Only upper-triangle pairs are used to avoid
     # double-counting; padded / EOS tokens are excluded via valid_numeric_mask.
-    pairwise_val = 0.0
+    pairwise_loss = total.new_zeros(())
     if pairwise_weight > 0.0:
         _SQRT2 = 2.0 ** 0.5
         if is_masked_decoder:
@@ -730,12 +753,11 @@ def _compute_batch_losses(
             pair_mask = mask.unsqueeze(2) & mask.unsqueeze(1) & triu.unsqueeze(0)
         pairwise_loss = masked_mse(d_pred / _SQRT2, d_true / _SQRT2, pair_mask)
         total = total + numeric_weight * pairwise_weight * pairwise_loss
-        pairwise_val = float(pairwise_loss.detach().cpu())
 
     # Move-vector loss: MSE on directed Δx/Δy between consecutive holds.
     # Captures directional shape (step_x_var, move_size) that pairwise distance loss misses.
     # Scaled identically to pairwise: numeric_weight * move_vector_weight * loss.
-    move_vector_val = 0.0
+    mv_loss = total.new_zeros(())
     if move_vector_weight > 0.0:
         mv_loss = _compute_move_vector_loss(
             out["x_pred"], out["y_pred"],
@@ -743,16 +765,11 @@ def _compute_batch_losses(
             _mv_valid,
         )
         total = total + numeric_weight * move_vector_weight * mv_loss
-        move_vector_val = float(mv_loss.detach().cpu())
 
-    stats = {
-        "total": float(total.detach().cpu()),
-        "categorical": float(categorical_loss.detach().cpu()),
-        "numeric": float(numeric_loss.detach().cpu()),
-        "kl_raw": float(kl_raw.detach().cpu()),
-        "pairwise": pairwise_val,
-        "move_vector": move_vector_val,
-    }
+    stats = torch.stack([
+        total.detach(), categorical_loss.detach(), numeric_loss.detach(),
+        kl_raw.detach(), pairwise_loss.detach(), mv_loss.detach(),
+    ])
     return total, stats
 
 
@@ -791,7 +808,7 @@ def _run_epoch(
     is_train = optimizer is not None
     model.train(is_train)
 
-    loss_sum = cat_sum = num_sum = kl_raw_sum = pairwise_sum = move_vector_sum = 0.0
+    totals = torch.zeros(6, device=device)
     batches = 0
 
     for batch_samples in iter_minibatches(samples, batch_size, shuffle=is_train):
@@ -824,24 +841,20 @@ def _run_epoch(
                 nn.utils.clip_grad_norm_(model.parameters(), grad_clip_norm)
                 optimizer.step()
 
-        loss_sum += stats["total"]
-        cat_sum += stats["categorical"]
-        num_sum += stats["numeric"]
-        kl_raw_sum += stats["kl_raw"]
-        pairwise_sum += stats["pairwise"]
-        move_vector_sum += stats["move_vector"]
+        totals += stats
         batches += 1
 
     if batches == 0:
         return EpochMetrics(0.0, 0.0, 0.0, 0.0, 0)
+    total, categorical, numeric, kl_raw, pairwise, move_vector = (totals / batches).tolist()
     return EpochMetrics(
-        total_loss=loss_sum / batches,
-        categorical_loss=cat_sum / batches,
-        numeric_loss=num_sum / batches,
-        kl_raw=kl_raw_sum / batches,
+        total_loss=total,
+        categorical_loss=categorical,
+        numeric_loss=numeric,
+        kl_raw=kl_raw,
         num_batches=batches,
-        pairwise_loss=pairwise_sum / batches,
-        move_vector_loss=move_vector_sum / batches,
+        pairwise_loss=pairwise,
+        move_vector_loss=move_vector,
     )
 
 
@@ -869,21 +882,20 @@ def main() -> None:
     if args.early_stop_patience < 1:
         raise ValueError("early_stop_patience must be >= 1")
 
+    run_started = perf_counter()
     torch.manual_seed(args.seed)
-    print(f"Using device: {device}")
-    if device.type == "cuda":
-        print(f"GPU: {torch.cuda.get_device_name(device)} | PyTorch {torch.__version__} | CUDA {torch.version.cuda}")
+    hardware = torch.cuda.get_device_name(device) if device.type == "cuda" else str(device).upper()
+    cuda_version = f", CUDA {torch.version.cuda}" if device.type == "cuda" else ""
+    _log(f"Route VAE training\nConfig      {config_path}\nDevice      {hardware} (PyTorch {torch.__version__}{cuda_version})")
 
     samples, vocabs = _load_or_build_samples_and_vocabs(args)
     train_samples, val_samples, test_samples = split_route_samples(
         samples, train_ratio=0.8, val_ratio=0.1, seed=args.seed
     )
-    print(f"Routes: total={len(samples)} train={len(train_samples)} val={len(val_samples)} test={len(test_samples)}")
 
     shape_desc_dim = 9
     if args.encoder_use_cls_token or args.mlp_encoder:
         shape_desc_dim = int(samples[0].tokens["shape_desc"].shape[0])
-        print(f"shape_desc_dim={shape_desc_dim} (auto-detected from cache)")
 
     model, eos_ids = _build_model(
         vocabs, device,
@@ -920,12 +932,13 @@ def main() -> None:
     total_skipped = sum(n for _, n in skipped)
     if total_skipped:
         detail = " ".join(f"{name}={n}" for name, n in skipped)
-        print(f"Skipped overlength routes (max_seq_len={max_seq_len}): {detail}")
-        print(f"After filtering: train={len(train_samples)} val={len(val_samples)} test={len(test_samples)}")
+        _log(f"Dataset     Skipped {total_skipped:,} routes exceeding {max_seq_len - 1} holds ({detail})")
+    _log(f"Split       {len(train_samples):,} train, {len(val_samples):,} validation, {len(test_samples):,} test")
     if not train_samples:
         raise ValueError("No training samples remain after max_seq_len filtering.")
 
-    optimizer = AdamW(model.parameters(), lr=args.lr, weight_decay=args.weight_decay)
+    fused = device.type == "cuda"
+    optimizer = AdamW(model.parameters(), lr=args.lr, weight_decay=args.weight_decay, fused=fused)
 
     best_val = math.inf
     start_epoch = 1
@@ -944,21 +957,26 @@ def main() -> None:
         partial_load = args.freeze_encoder or args.transfer_encoder_only
         missing, unexpected = model.load_state_dict(resume_ckpt["model_state_dict"], strict=not partial_load)
         if partial_load and (missing or unexpected):
-            print(f"  Partial load: {len(missing)} missing decoder keys (random init), {len(unexpected)} unexpected (ignored)")
+            _log(f"  Partial load: {len(missing)} missing decoder keys (random init), {len(unexpected)} unexpected (ignored)")
         # Optimizer state only carries over for a full resume — partial loads start a
         # fresh decoder (and possibly a different architecture), so prior Adam momentum
         # would be meaningless / shape-mismatched.
         if not partial_load and "optimizer_state_dict" in resume_ckpt:
-            optimizer.load_state_dict(resume_ckpt["optimizer_state_dict"])
+            optimizer_state = resume_ckpt["optimizer_state_dict"]
+            for group in optimizer_state["param_groups"]:
+                group["fused"] = fused
+                if fused:
+                    group["foreach"] = False
+            optimizer.load_state_dict(optimizer_state)
         # Partial loads (fresh decoder): epoch counter restarts from 1.
         # Regular resume: continue from where the checkpoint left off.
         start_epoch = 1 if partial_load else int(resume_ckpt.get("epoch", 0)) + 1
         best_val = float(resume_ckpt.get("best_val", math.inf))
         if args.reset_best_val or partial_load:
             best_val = math.inf
-            print(f"Resumed from {resume_path} (next_epoch={start_epoch}, best_val reset to inf)")
+            _log(f"Resume      Loaded {resume_path} | next epoch {start_epoch} | reset best validation loss")
         else:
-            print(f"Resumed from {resume_path} (next_epoch={start_epoch}, best_val={best_val:.4f})")
+            _log(f"Resume      Loaded {resume_path} | next epoch {start_epoch} | best validation loss {best_val:.4f}")
 
     # Freeze encoder + bottleneck: only the decoder is trained.
     # Must come after resume so encoder weights are loaded before being frozen.
@@ -970,11 +988,11 @@ def main() -> None:
         for p in model.bottleneck.parameters():
             p.requires_grad_(False)
         trainable_params = [p for p in model.parameters() if p.requires_grad]
-        optimizer = AdamW(trainable_params, lr=args.lr, weight_decay=args.weight_decay)
+        optimizer = AdamW(trainable_params, lr=args.lr, weight_decay=args.weight_decay, fused=fused)
         n_frozen = sum(p.numel() for p in model.encoder.parameters()) + \
                    sum(p.numel() for p in model.bottleneck.parameters())
         n_trainable = sum(p.numel() for p in trainable_params)
-        print(f"Encoder + bottleneck frozen ({n_frozen:,} params). Decoder only: {n_trainable:,} trainable params.")
+        _log(f"Encoder + bottleneck frozen ({n_frozen:,} params). Decoder only: {n_trainable:,} trainable params.")
 
     # When kl_warmup_epochs > 0 the best-of-warmup model is essentially a kl_beta≈0
     # autoencoder whose total loss will always beat any post-warmup model.  Track
@@ -998,14 +1016,14 @@ def main() -> None:
         if start_epoch <= freeze_sa_epochs:
             n = _set_decoder_self_attn_frozen(model, frozen=True)
             if n > 0:
-                print(f"Self-attention frozen ({n:,} params) for epochs 1–{freeze_sa_epochs}.")
+                _log(f"Self-attention frozen ({n:,} params) for epochs 1–{freeze_sa_epochs}.")
             else:
-                print("Warning: --freeze-self-attn-epochs set but decoder has no self-attention to freeze.")
+                _log("Warning: --freeze-self-attn-epochs set but decoder has no self-attention to freeze.")
         else:
             # Explicitly unfreeze in case the checkpoint was saved while SA was still frozen
             # (e.g. freeze_sa_epochs was lowered between runs).
             n = _set_decoder_self_attn_frozen(model, frozen=False)
-            print(f"Resuming past freeze period (epoch {start_epoch} > {freeze_sa_epochs}); self-attention unfrozen ({n:,} params).")
+            _log(f"Resuming past freeze period (epoch {start_epoch} > {freeze_sa_epochs}); self-attention unfrozen ({n:,} params).")
 
     epoch_history: list[int] = []
     train_total_history: list[float] = []
@@ -1016,11 +1034,23 @@ def main() -> None:
     val_kl_history: list[float] = []
     early_stop_stable_epochs = 0
 
+    optimizer_name = "fused AdamW" if optimizer.param_groups[0].get("fused") else "AdamW"
+    _log(
+        f"Training    Epochs {start_epoch}–{args.epochs} | {optimizer_name} | "
+        f"learning rate {optimizer.param_groups[0]['lr']:g} | "
+        f"batch size {args.batch_size} (train), {args.val_batch_size} (evaluation)"
+    )
+    _log(
+        f"Objective   KL beta target {args.kl_beta:g}, free bits {args.free_bits:g} per dimension | "
+        f"weights {args.numeric_weight:g} numeric, {args.hole_loss_weight:g} hole ID, "
+        f"{args.pairwise_weight:g} pairwise, {args.move_vector_weight:g} move vector"
+    )
     for epoch in range(start_epoch, args.epochs + 1):
+        epoch_started = perf_counter()
         if freeze_sa_epochs > 0 and epoch == freeze_sa_epochs + 1:
             n = _set_decoder_self_attn_frozen(model, frozen=False)
             if n > 0:
-                print(f"Epoch {epoch:03d}: self-attention unfrozen ({n:,} params).")
+                _log(f"Epoch {epoch:03d}: self-attention unfrozen ({n:,} params).")
 
         kl_beta = _compute_kl_beta(
             epoch=epoch, target_kl_beta=args.kl_beta, kl_warmup_epochs=args.kl_warmup_epochs,
@@ -1069,51 +1099,27 @@ def main() -> None:
                 # mask_rate_max=None: val always uses the fixed cfg.mask_rate for a consistent metric
             )
 
-        train_recon = train_m.categorical_loss + args.numeric_weight * train_m.numeric_loss
-        val_recon = val_m.categorical_loss + args.numeric_weight * val_m.numeric_loss
-        kl_floor = args.free_bits * args.latent_dim
-
-        # kl_w: KL contribution to total. Identity: total = recon + kl_w + pairwise_w
-        # kl=X(+Y): X = raw unweighted KL, Y = excess above kl_floor (diagnostic).
-        train_pairwise_w = args.numeric_weight * args.pairwise_weight * train_m.pairwise_loss
-        val_pairwise_w   = args.numeric_weight * args.pairwise_weight * val_m.pairwise_loss
-        train_move_vector_w = args.numeric_weight * args.move_vector_weight * train_m.move_vector_loss
-        val_move_vector_w   = args.numeric_weight * args.move_vector_weight * val_m.move_vector_loss
-        train_kl_w = train_m.total_loss - train_recon - train_pairwise_w - train_move_vector_w
-        val_kl_w   = val_m.total_loss - val_recon - val_pairwise_w - val_move_vector_w
-        train_kl_excess = max(train_m.kl_raw - kl_floor, 0.0)
-        val_kl_excess = max(val_m.kl_raw - kl_floor, 0.0)
-
-        pw_str = (
-            f" pw={train_m.pairwise_loss:.4f}/{val_m.pairwise_loss:.4f}"
-            if args.pairwise_weight > 0.0 else ""
-        )
-        mv_str = (
-            f" mv={train_m.move_vector_loss:.4f}/{val_m.move_vector_loss:.4f}"
-            if args.move_vector_weight > 0.0 else ""
-        )
-        ss_str = f" ss={ss_ratio:.3f}" if args.scheduled_sampling_ratio > 0.0 else ""
-        mask_str = (
-            f" mask=[{args.mask_rate_min:.2f},{train_mask_max:.2f})"
-            if train_mask_max is not None else ""
-        )
-        print(
-            f"Epoch {epoch:03d} | kl_beta={kl_beta:.6f}{ss_str}{mask_str} "
-            f"train total={train_m.total_loss:.4f} recon={train_recon:.4f} kl_w={train_kl_w:.4f} "
-            f"cat={train_m.categorical_loss:.4f} num={train_m.numeric_loss:.4f} "
-            f"kl={train_m.kl_raw:.4f}(+{train_kl_excess:.4f}){pw_str}{mv_str} | "
-            f"val total={val_m.total_loss:.4f} recon={val_recon:.4f} kl_w={val_kl_w:.4f} "
-            f"cat={val_m.categorical_loss:.4f} num={val_m.numeric_loss:.4f} "
-            f"kl={val_m.kl_raw:.4f}(+{val_kl_excess:.4f})"
+        train_losses = _loss_components(train_m, args)
+        val_losses = _loss_components(val_m, args)
+        schedule = f"KL beta {kl_beta:g}"
+        if args.scheduled_sampling_ratio > 0:
+            schedule += f" | scheduled sampling {ss_ratio:.1%}"
+        if train_mask_max is not None:
+            min_mask_rate = min(args.mask_rate_min, train_mask_max)
+            schedule += f" | training mask rate {min_mask_rate:.0%}–{train_mask_max:.0%}"
+        _log(
+            f"\nEpoch {epoch}/{args.epochs} | {perf_counter() - epoch_started:.1f}s | {schedule}\n"
+            f"  Train       {_format_losses(train_losses)}\n"
+            f"  Validation  {_format_losses(val_losses)}"
         )
 
         epoch_history.append(epoch)
         train_total_history.append(train_m.total_loss)
         val_total_history.append(val_m.total_loss)
-        train_recon_history.append(train_recon)
-        val_recon_history.append(val_recon)
-        train_kl_history.append(train_kl_w)
-        val_kl_history.append(val_kl_w)
+        train_recon_history.append(train_losses["reconstruction"])
+        val_recon_history.append(val_losses["reconstruction"])
+        train_kl_history.append(train_losses["weighted KL"])
+        val_kl_history.append(val_losses["weighted KL"])
 
         # Only save checkpoints after KL warmup completes.  Reset best_val at the boundary
         # so post-warmup epochs compete on their own terms (not against the near-zero-KL
@@ -1125,7 +1131,7 @@ def main() -> None:
         if is_post_warmup and not warmup_completed:
             warmup_completed = True
             best_val = math.inf
-            print(f"Epoch {epoch:03d}: KL warmup complete — tracking best post-warmup checkpoint.")
+            _log("  Checkpoint  KL warmup complete. Tracking best validation loss.")
 
         if is_post_warmup and val_m.total_loss < best_val:
             best_val = val_m.total_loss
@@ -1142,7 +1148,7 @@ def main() -> None:
                 "vocabs": vocabs,
             }
             torch.save(checkpoint, checkpoint_path)
-            print(f"Saved checkpoint (val={best_val:.4f}): {checkpoint_path}")
+            _log(f"  Checkpoint  Saved new best validation loss {best_val:.4f}")
             _save_loss_curve(
                 epochs=epoch_history,
                 train_total=train_total_history,
@@ -1158,14 +1164,14 @@ def main() -> None:
             val_delta = abs(val_total_history[-1] - val_total_history[-2])
             if val_delta < args.early_stop_delta:
                 early_stop_stable_epochs += 1
-                print(
-                    f"Early-stopping monitor | val_delta={val_delta:.6f} < {args.early_stop_delta:.6f} "
-                    f"(stable_epochs={early_stop_stable_epochs}/{args.early_stop_patience})"
+                _log(
+                    f"  Early stop  Validation loss changed by {val_delta:.6g} "
+                    f"(threshold {args.early_stop_delta:g}, "
+                    f"patience {early_stop_stable_epochs}/{args.early_stop_patience})"
                 )
                 if early_stop_stable_epochs >= args.early_stop_patience:
-                    print(
-                        f"Early stopping triggered: |Δval_total| < {args.early_stop_delta} "
-                        f"for {args.early_stop_patience} consecutive epoch(s)."
+                    _log(
+                        f"  Early stop  Stopped after {args.early_stop_patience} consecutive stable epochs."
                     )
                     break
             else:
@@ -1185,11 +1191,14 @@ def main() -> None:
     best_ckpt = torch.load(checkpoint_path, map_location=device, weights_only=False)
     model.load_state_dict(best_ckpt["model_state_dict"])
 
-    # Teacher-forced test: feeds ground-truth previous tokens to the AR decoder.
-    # NOT directly comparable to the parallel decoder's 3.8045 (the parallel decoder is a
-    # plain MLP(z) with no token context — it cannot exploit previous-token ground truth at all).
-    # Teacher-forced AR will trivially beat 3.8045 because it has strictly more information.
-    # Use this for debugging and sanity-checking the forward pass, not for baseline comparison.
+    is_parallel = not getattr(model.decoder, "is_autoregressive", True)
+    is_masked = not is_parallel and getattr(model.decoder.cfg, "mask_rate", 0.0) > 0.0
+    evaluation_mode = "parallel reconstruction" if is_parallel else (
+        "masked reconstruction" if is_masked else "teacher-forced reconstruction"
+    )
+    checkpoint_epoch = best_ckpt.get("epoch", "unknown")
+    checkpoint_val = best_ckpt.get("best_val", best_val)
+    _log(f"\nHeld-out test | best checkpoint from epoch {checkpoint_epoch} | validation loss {checkpoint_val:.4f}")
     with torch.no_grad():
         test_m = _run_epoch(
             model, test_samples,
@@ -1201,27 +1210,11 @@ def main() -> None:
             pairwise_weight=args.pairwise_weight,
             move_vector_weight=args.move_vector_weight,
             hole_loss_weight=args.hole_loss_weight,
-            autoregressive=False,  # teacher-forced
+            autoregressive=False,
         )
-    test_recon = test_m.categorical_loss + args.numeric_weight * test_m.numeric_loss
-    test_pairwise_w = args.numeric_weight * args.pairwise_weight * test_m.pairwise_loss
-    test_move_vector_w = args.numeric_weight * args.move_vector_weight * test_m.move_vector_loss
-    test_kl_w = test_m.total_loss - test_recon - test_pairwise_w - test_move_vector_w
-    test_kl_excess = max(test_m.kl_raw - args.free_bits * args.latent_dim, 0.0)
-    print(
-        f"Test (teacher-forced) | total={test_m.total_loss:.4f} recon={test_recon:.4f} kl_w={test_kl_w:.4f} "
-        f"cat={test_m.categorical_loss:.4f} num={test_m.numeric_loss:.4f} "
-        f"kl={test_m.kl_raw:.4f}(+{test_kl_excess:.4f})"
-    )
+    _log(f"  {evaluation_mode.capitalize()} | {_format_losses(_loss_components(test_m, args))}")
 
-    # AR generation test: the decoder generates each token from its own previous predictions.
-    # This is the fair comparison to the parallel decoder's 3.8045 — both start from z alone
-    # with no ground-truth token context.  If the AR decoder has learned to generate coherently,
-    # its AR generation recon should be below 3.8045 (z + causal self-context > z alone).
-    # Skipped for the parallel decoder (is_parallel=True) and masked decoder.
-    _is_parallel_dec = not getattr(model.decoder, "is_autoregressive", True)
-    _is_masked_dec   = (not _is_parallel_dec) and getattr(model.decoder.cfg, "mask_rate", 0.0) > 0.0
-    if not _is_parallel_dec and not _is_masked_dec:
+    if not is_parallel and not is_masked:
         with torch.no_grad():
             ar_test_m = _run_epoch(
                 model, test_samples,
@@ -1234,13 +1227,14 @@ def main() -> None:
                 hole_loss_weight=args.hole_loss_weight,
                 autoregressive=True,  # true AR generation
             )
-        ar_test_recon = ar_test_m.categorical_loss + args.numeric_weight * ar_test_m.numeric_loss
-        ar_test_kl_excess = max(ar_test_m.kl_raw - args.free_bits * args.latent_dim, 0.0)
-        print(
-            f"Test (AR generation)  | recon={ar_test_recon:.4f} "
-            f"cat={ar_test_m.categorical_loss:.4f} num={ar_test_m.numeric_loss:.4f} "
-            f"kl={ar_test_m.kl_raw:.4f}(+{ar_test_kl_excess:.4f})"
-        )
+        generation_losses = _loss_components(ar_test_m, args, include_auxiliary=False)
+        _log(f"  Autoregressive generation | {_format_losses(generation_losses)}")
+
+    _log(
+        f"\nRun complete in {perf_counter() - run_started:.1f}s\n"
+        f"Checkpoint  {checkpoint_path}\n"
+        f"Loss curve  {args.loss_plot_path}"
+    )
 
 
 if __name__ == "__main__":

@@ -173,10 +173,13 @@ Run each workflow directly from the repo root with `uv run scripts/<file>.py`. F
 | [routes_visualize.py](scripts/routes_visualize.py) | Plot a cluster cache with PCA, UMAP, or t-SNE | `[plot-latents]` |
 | [style_analysis.py](scripts/style_analysis.py) | Plot route style diagnostics and print cluster summaries | `[style]` |
 | [route_neighbor_analysis.py](scripts/route_neighbor_analysis.py) | Compare latent neighbors with hold-layout distances | `[neighbors]` |
+| [style_retrieval.py](scripts/style_retrieval.py) | Rank same-grade, same-angle routes by interpretable style features | `[style-retrieval]` |
 | [route_visualizer.py](scripts/route_visualizer.py) | Render a named climb on the board | `[plot-route]` |
 | [generate_route.py](scripts/generate_route.py) | Generate and render a route from a checkpoint | `[generate]` |
 
 Edit the corresponding table in [configs/workflows.toml](configs/workflows.toml) for analysis and rendering tasks. Workflow paths are relative to the repo root. Cluster first, then use its output path as the cache path for plotting, style, or neighbor analysis. Set `n_dims = 3` for an interactive 3D latent plot.
+
+Run `uv run scripts/style_retrieval.py` to search the SQLite database directly. The default cohort is V6 at 40°. Set `climb_name` to query specific routes and `output_path` to save a ranked CSV. The script reports contributions from grip mix, hand spacing, foot fraction, and hold count. Set `hold_count_weight = 0` to omit the direct hold-count contribution.
 
 Training settings live in TOML. The [training notebook](notebooks/train_route_cvae.ipynb) launches `scripts/train_route_cvae.py` with the same preset. The preset resumes a run. Set `resume = false` and `reset_best_val = false` to start fresh. Relative training paths resolve against `DATA_ROOT`, which defaults to `data/` locally and is set by the notebook in Colab. The [training schema](src/model_training/training_config.py) lists all keys and defaults.
 
